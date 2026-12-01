@@ -9,7 +9,8 @@ import { state, getGuild, save, flushNow } from './store.js';
 
 export const WEAO_BASE_URL = 'https://weao.xyz/api';
 export const WEAO_USER_AGENT = 'WEAO-3PService';
-export const ROBLOX_ICON_URL = 'https://images.rbxcdn.com/2b3c52e6521c311e51480b5711204859.png';
+export const ROBLOX_ICON_URL =
+  'https://devforum-uploads.s3.dualstack.us-east-2.amazonaws.com/uploads/original/4X/0/e/e/0eeeb19633422b1241f4306419a0f15f39d58de9.png';
 
 let isChecking = false;
 
@@ -50,113 +51,38 @@ function buildRddUrl(version) {
   return `https://rdd.weao.gg/?channel=LIVE&binaryType=WindowsPlayer&version=${version}`;
 }
 
-function addTimeField(embed, timestamp, dateStr, label = '⏰ Thời Gian Triển Khai') {
-  if (timestamp) {
-    embed.addFields({
-      name: label,
-      value: `<t:${timestamp}:F>\n(<t:${timestamp}:R>)`,
-      inline: true,
-    });
-  } else if (dateStr) {
-    embed.addFields({
-      name: '📅 Ngày Cập Nhật (UTC)',
-      value: `\`${dateStr}\``,
-      inline: true,
-    });
-  }
+function formatDateValue(timestamp, dateStr) {
+  if (timestamp) return `<t:${timestamp}:F>\n(<t:${timestamp}:R>)`;
+  return dateStr ? `\`${dateStr}\`` : 'N/A';
 }
 
-function buildLinkRow(primaryUrl, primaryLabel = 'Tải bản này (RDD)') {
+function buildLinkRow(primaryUrl) {
   return new ActionRowBuilder().addComponents(
     new ButtonBuilder()
-      .setLabel(primaryLabel)
+      .setLabel('Tải xuống (RDD)')
       .setURL(primaryUrl)
-      .setStyle(ButtonStyle.Link)
-      .setEmoji('📥'),
+      .setStyle(ButtonStyle.Link),
     new ButtonBuilder()
-      .setLabel('Trang Chủ WEAO')
+      .setLabel('WEAO Tracker')
       .setURL('https://weao.xyz')
-      .setStyle(ButtonStyle.Link)
-      .setEmoji('🌐'),
-    new ButtonBuilder()
-      .setLabel('API Docs')
-      .setURL('https://docs.weao.xyz')
-      .setStyle(ButtonStyle.Link)
-      .setEmoji('📖'),
+      .setStyle(ButtonStyle.Link),
   );
 }
 
 /**
- * Tạo Embed và Button thông báo cập nhật Roblox Windows
+ * Tạo Embed và Button thông báo cập nhật Roblox Windows (gọn nhẹ)
  */
 export function buildRobloxEmbed({ current, past, future = null, isUpdate = false, updateType = null, isTest = false }) {
   const resolvedType = updateType || (isUpdate ? 'current' : null);
+  const isFutureMode = resolvedType === 'future' && Boolean(future?.Windows);
+  const target = isFutureMode ? future : current;
 
-  if (resolvedType === 'future' && future?.Windows) {
-    const futureVersion = future.Windows;
-    const futureBuild = future.WindowsResponse?.version || 'N/A';
-    const futureTimestamp = future.WindowsResponse?.timestamp;
-    const futureRddUrl = buildRddUrl(futureVersion);
-    const currentWinVersion = current?.Windows || null;
-    const currentWinBuild = current?.WindowsResponse?.version || null;
-
-    const embed = new EmbedBuilder()
-      .setTitle('🔮 PHÁT HIỆN BẢN CẬP NHẬT ROBLOX PC SẮP TỚI (FUTURE)!')
-      .setDescription(
-        'Hệ thống vừa phát hiện một phiên bản **Roblox Windows PC sắp phát hành (Future Update)** trên máy chủ Roblox trước khi đẩy lên Live.',
-      )
-      .setColor(0xf59e0b)
-      .setThumbnail(ROBLOX_ICON_URL)
-      .addFields(
-        {
-          name: '🔮 Phiên Bản Future Mới',
-          value: `\`${futureVersion}\``,
-          inline: false,
-        },
-        {
-          name: '🔢 Số Hiệu Bản Dựng (Build)',
-          value: `\`${futureBuild}\``,
-          inline: true,
-        },
-      );
-
-    if (currentWinVersion) {
-      embed.addFields({
-        name: '🖥️ Phiên Bản Live Hiện Tại',
-        value: `\`${currentWinVersion}\`${currentWinBuild ? ` (${currentWinBuild})` : ''}`,
-        inline: true,
-      });
-    }
-
-    addTimeField(embed, futureTimestamp, future.WindowsDate, '⏰ Thời Gian Phát Hiện');
-
-    let downloadText = `• [Tải bản Future này qua RDD](${futureRddUrl})`;
-    if (currentWinVersion) {
-      downloadText += `\n• [Tải bản Live hiện tại qua RDD](${buildRddUrl(currentWinVersion)})`;
-    }
-    downloadText += '\n• [Mở trang theo dõi WEAO Tracker](https://weao.xyz)';
-
-    embed
-      .addFields({
-        name: '📦 Tải Bộ Cài Đặt (Future & Live)',
-        value: downloadText,
-        inline: false,
-      })
-      .setFooter({
-        text: 'WEAO Roblox Tracker • Tự động thông báo khi có update (Live & Future)',
-        iconURL: ROBLOX_ICON_URL,
-      })
-      .setTimestamp();
-
-    return { embeds: [embed], components: [buildLinkRow(futureRddUrl, 'Tải bản Future (RDD)')] };
-  }
-
-  if (!current?.Windows) {
+  if (!target?.Windows) {
     return {
       embeds: [
         new EmbedBuilder()
           .setTitle('⚠️ Không thể lấy thông tin phiên bản Roblox')
-          .setDescription('WEAO API tạm thời không phản hồi hoặc đang bảo trì. Vui lòng thử lại sau.')
+          .setDescription('WEAO API tạm thời không phản hồi. Vui lòng thử lại sau.')
           .setColor(0xe02424)
           .setTimestamp(),
       ],
@@ -164,25 +90,27 @@ export function buildRobloxEmbed({ current, past, future = null, isUpdate = fals
     };
   }
 
-  const winVersion = current.Windows;
-  const winBuild = current.WindowsResponse?.version || 'N/A';
-  const winTimestamp = current.WindowsResponse?.timestamp;
-  const pastWinVersion = past?.Windows || null;
-  const pastWinBuild = past?.WindowsResponse?.version || null;
-  const hasDistinctFuture = Boolean(future?.Windows && future.Windows !== winVersion);
+  const versionHash = target.Windows;
+  const buildVer = target.WindowsResponse?.version;
+  const timestamp = target.WindowsResponse?.timestamp;
+  const rddUrl = buildRddUrl(versionHash);
 
-  let title = 'ℹ️ Thông Tin Phiên Bản Roblox PC (Windows)';
-  let color = 0x00a2ff; // Roblox Blue
-  let description = 'Dữ liệu phiên bản được cập nhật trực tiếp từ hệ thống **WEAO API Tracker**.';
+  let title = 'Thông tin phiên bản Roblox';
+  let color = 0x00a2ff;
+  let description = 'Dữ liệu trực tiếp từ **WEAO API**.';
 
   if (isTest) {
-    title = '🧪 [TEST] Thông Báo Cập Nhật Roblox PC (Windows)';
-    color = 0xf59e0b; // Amber
-    description = 'Đây là tin nhắn kiểm tra cấu hình kênh thông báo tự động trên server của bạn.';
+    title = '🧪 [TEST] Thông báo cập nhật Roblox';
+    color = 0xf59e0b;
+    description = 'Tin nhắn kiểm tra cấu hình kênh thông báo.';
+  } else if (isFutureMode) {
+    title = 'Phát hiện bản cập nhật Roblox sắp tới!';
+    color = 0xea580c;
+    description = 'Đây là bản cập nhật sắp tới (Future), chưa áp dụng lên Live.';
   } else if (resolvedType === 'current') {
-    title = '🚀 PHÁT HIỆN BẢN CẬP NHẬT ROBLOX PC MỚI!';
-    color = 0x10b981; // Green
-    description = 'Roblox Client trên nền tảng **Windows PC** vừa được cập nhật lên phiên bản mới nhất!';
+    title = 'Roblox vừa có bản cập nhật mới!';
+    color = 0x10b981;
+    description = 'Phiên bản Windows PC mới đã được đẩy lên Live.';
   }
 
   const embed = new EmbedBuilder()
@@ -192,66 +120,37 @@ export function buildRobloxEmbed({ current, past, future = null, isUpdate = fals
     .setThumbnail(ROBLOX_ICON_URL)
     .addFields(
       {
-        name: '🖥️ Phiên Bản Windows Mới Nhất',
-        value: `\`${winVersion}\``,
-        inline: false,
+        name: 'Platform',
+        value: buildVer ? `Windows (\`${buildVer}\`)` : 'Windows',
       },
       {
-        name: '🔢 Số Hiệu Bản Dựng (Build)',
-        value: `\`${winBuild}\``,
-        inline: true,
+        name: 'Version Hash',
+        value: `\`${versionHash}\``,
+      },
+      {
+        name: 'Date',
+        value: formatDateValue(timestamp, target.WindowsDate),
       },
     );
 
-  if (pastWinVersion) {
+  if (!isFutureMode && resolvedType !== 'current' && future?.Windows && future.Windows !== versionHash) {
     embed.addFields({
-      name: '⏪ Phiên Bản Trước Đó',
-      value: `\`${pastWinVersion}\`${pastWinBuild ? ` (${pastWinBuild})` : ''}`,
-      inline: true,
+      name: 'Future Update',
+      value: `\`${future.Windows}\` • [Tải (RDD)](${buildRddUrl(future.Windows)})`,
     });
   }
 
-  addTimeField(embed, winTimestamp, current.WindowsDate);
-
-  if (hasDistinctFuture && resolvedType !== 'current') {
-    const futureBuild = future.WindowsResponse?.version;
-    const futureTimestamp = future.WindowsResponse?.timestamp;
-    const futureMeta = [
-      futureBuild ? `(${futureBuild})` : null,
-      futureTimestamp ? `• <t:${futureTimestamp}:R>` : null,
-    ]
-      .filter(Boolean)
-      .join(' ');
-    embed.addFields({
-      name: '🔮 Bản Cập Nhật Sắp Tới (Future)',
-      value: `\`${future.Windows}\`${futureMeta ? ` ${futureMeta}` : ''}\n• [Tải bản Future qua RDD](${buildRddUrl(future.Windows)})`,
-      inline: false,
-    });
+  let downloadValue = `[Nhấn để tải (RDD)](${rddUrl})`;
+  if (!isFutureMode && past?.Windows) {
+    downloadValue += ` • [Bản cũ](${buildRddUrl(past.Windows)})`;
   }
-
-  // Tải về qua RDD (Roblox Deployment Downloader)
-  const currentRddUrl = buildRddUrl(winVersion);
-  let downloadText = `• [Tải phiên bản mới này qua RDD](${currentRddUrl})`;
-
-  if (pastWinVersion) {
-    downloadText += `\n• [Tải bản cũ (Downgrade) qua RDD](${buildRddUrl(pastWinVersion)})`;
-  }
-  downloadText += '\n• [Mở trang theo dõi WEAO Tracker](https://weao.xyz)';
-
-  embed.addFields({
-    name: '📦 Tải Bộ Cài Đặt (Deployment & Downgrade)',
-    value: downloadText,
-    inline: false,
-  });
 
   embed
-    .setFooter({
-      text: 'WEAO Roblox Tracker • Tự động thông báo khi có update (Live & Future)',
-      iconURL: ROBLOX_ICON_URL,
-    })
+    .addFields({ name: 'Download', value: downloadValue })
+    .setFooter({ text: 'WEAO Tracker' })
     .setTimestamp();
 
-  return { embeds: [embed], components: [buildLinkRow(currentRddUrl)] };
+  return { embeds: [embed], components: [buildLinkRow(rddUrl)] };
 }
 
 /**
