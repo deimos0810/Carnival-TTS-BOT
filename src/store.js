@@ -13,6 +13,9 @@ const defaultState = () => ({
     lastWindowsVersion: null,
     lastWindowsDate: null,
     lastUpdated: null,
+    lastFutureWindowsVersion: null,
+    lastFutureWindowsDate: null,
+    lastFutureUpdated: null,
     lastCheck: null,
   },
 });

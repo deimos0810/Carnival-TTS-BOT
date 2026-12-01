@@ -65,6 +65,7 @@ startServer(() => ({
   items: Object.keys(state.values || {}).length,
   lastSync: state.lastSync,
   robloxVersion: state.roblox?.lastWindowsVersion ?? null,
+  robloxFutureVersion: state.roblox?.lastFutureWindowsVersion ?? null,
 }));
 
 // ---------------- Helpers ----------------
@@ -744,11 +745,11 @@ async function handleRobloxCommand(i, cfg, member) {
 
     case 'check': {
       await i.deferReply();
-      const { current, past, error } = await fetchRobloxVersions();
+      const { current, past, future, error } = await fetchRobloxVersions();
       if (error || !current?.Windows) {
         return i.editReply(`❌ Không thể kết nối tới WEAO API: ${error || 'Không nhận được dữ liệu'}`);
       }
-      const payload = buildRobloxEmbed({ current, past, isUpdate: false });
+      const payload = buildRobloxEmbed({ current, past, future, isUpdate: false });
       return i.editReply(payload);
     }
 
@@ -768,7 +769,7 @@ async function handleRobloxCommand(i, cfg, member) {
       }
 
       await i.deferReply({ flags: ephemeral });
-      const { current, past, error } = await fetchRobloxVersions();
+      const { current, past, future, error } = await fetchRobloxVersions();
       if (error || !current?.Windows) {
         return i.editReply(`❌ Không thể kết nối tới WEAO API: ${error || 'Lỗi dữ liệu'}`);
       }
@@ -776,6 +777,7 @@ async function handleRobloxCommand(i, cfg, member) {
       const sent = await sendRobloxNotification(client, {
         current,
         past,
+        future,
         isUpdate: false,
         isTest: true,
         targetGuildId: i.guildId,
@@ -790,8 +792,13 @@ async function handleRobloxCommand(i, cfg, member) {
 
     case 'settings': {
       const channelText = cfg.robloxChannelId ? `<#${cfg.robloxChannelId}>` : '*(Chưa cài đặt - dùng `/roblox channel`)*';
-      const roleText = cfg.robloxRolePingId ? `<@&${cfg.robloxRolePingId}>` : '*(Không ping role)*';
+      const roleText = cfg.robloxRolePingId
+        ? cfg.robloxRolePingId === 'everyone' || cfg.robloxRolePingId === i.guildId
+          ? '@everyone'
+          : `<@&${cfg.robloxRolePingId}>`
+        : '*(Không ping role)*';
       const lastVer = state.roblox?.lastWindowsVersion || 'Chưa có dữ liệu';
+      const lastFutureVer = state.roblox?.lastFutureWindowsVersion || 'Chưa phát hiện';
       const lastCheck = state.roblox?.lastCheck
         ? `<t:${Math.floor(state.roblox.lastCheck / 1000)}:R>`
         : 'Chưa có dữ liệu';
@@ -800,12 +807,13 @@ async function handleRobloxCommand(i, cfg, member) {
         .setTitle('⚙️ Cấu Hình Thông Báo Roblox PC (Windows)')
         .setColor(0x00a2ff)
         .setThumbnail(ROBLOX_ICON_URL)
-        .setDescription('Hệ thống theo dõi tự động phiên bản Roblox PC thông qua WEAO API.')
+        .setDescription('Hệ thống theo dõi tự động phiên bản Roblox PC thông qua WEAO API (Live & Future).')
         .addFields(
           { name: '📢 Kênh nhận thông báo', value: channelText, inline: true },
           { name: '🔔 Role được ping', value: roleText, inline: true },
           { name: '⏱️ Tần suất kiểm tra', value: 'Tự động mỗi 3 phút', inline: true },
-          { name: '🖥️ Phiên bản Windows hiện tại', value: `\`${lastVer}\``, inline: false },
+          { name: '🖥️ Phiên bản Live hiện tại', value: `\`${lastVer}\``, inline: true },
+          { name: '🔮 Phiên bản Future gần nhất', value: `\`${lastFutureVer}\``, inline: true },
           { name: '🕒 Lần kiểm tra gần nhất', value: lastCheck, inline: true },
         )
         .setFooter({ text: 'Dùng /roblox check để kiểm tra phiên bản mới nhất ngay lập tức' });
