@@ -9,8 +9,7 @@ import { state, getGuild, save, flushNow } from './store.js';
 
 export const WEAO_BASE_URL = 'https://weao.xyz/api';
 export const WEAO_USER_AGENT = 'WEAO-3PService';
-export const ROBLOX_ICON_URL =
-  'https://devforum-uploads.s3.dualstack.us-east-2.amazonaws.com/uploads/original/4X/0/e/e/0eeeb19633422b1241f4306419a0f15f39d58de9.png';
+export const ROBLOX_ICON_URL = 'https://images.rbxcdn.com/c69b74f49e785df33b732273fad9dbe0.png';
 
 let isChecking = false;
 
@@ -70,12 +69,13 @@ function buildLinkRow(primaryUrl) {
 }
 
 /**
- * Tạo Embed và Button thông báo cập nhật Roblox Windows (gọn nhẹ)
+ * Tạo Embed và Button thông báo cập nhật Roblox Windows (gọn nhẹ, ưu tiên bản mới nhất)
  */
 export function buildRobloxEmbed({ current, past, future = null, isUpdate = false, updateType = null, isTest = false }) {
   const resolvedType = updateType || (isUpdate ? 'current' : null);
-  const isFutureMode = resolvedType === 'future' && Boolean(future?.Windows);
-  const target = isFutureMode ? future : current;
+  const hasNewerFuture = Boolean(future?.Windows && future.Windows !== current?.Windows);
+  const showFutureAsPrimary = resolvedType === 'future' ? Boolean(future?.Windows) : resolvedType !== 'current' && hasNewerFuture;
+  const target = showFutureAsPrimary ? future : current;
 
   if (!target?.Windows) {
     return {
@@ -94,16 +94,20 @@ export function buildRobloxEmbed({ current, past, future = null, isUpdate = fals
   const buildVer = target.WindowsResponse?.version;
   const timestamp = target.WindowsResponse?.timestamp;
   const rddUrl = buildRddUrl(versionHash);
+  const olderVersion = showFutureAsPrimary ? current?.Windows : past?.Windows;
+  const olderLabel = showFutureAsPrimary ? 'Live' : 'Bản cũ';
 
   let title = 'Thông tin phiên bản Roblox';
   let color = 0x00a2ff;
-  let description = 'Dữ liệu trực tiếp từ **WEAO API**.';
+  let description = showFutureAsPrimary
+    ? 'Bản cập nhật sắp tới (Future) mới nhất từ **WEAO API**.'
+    : 'Phiên bản Live mới nhất từ **WEAO API**.';
 
   if (isTest) {
     title = '🧪 [TEST] Thông báo cập nhật Roblox';
     color = 0xf59e0b;
     description = 'Tin nhắn kiểm tra cấu hình kênh thông báo.';
-  } else if (isFutureMode) {
+  } else if (resolvedType === 'future') {
     title = 'Phát hiện bản cập nhật Roblox sắp tới!';
     color = 0xea580c;
     description = 'Đây là bản cập nhật sắp tới (Future), chưa áp dụng lên Live.';
@@ -113,41 +117,28 @@ export function buildRobloxEmbed({ current, past, future = null, isUpdate = fals
     description = 'Phiên bản Windows PC mới đã được đẩy lên Live.';
   }
 
+  const platformTag = showFutureAsPrimary ? 'Future' : 'Live';
+  const platformValue = buildVer ? `Windows (\`${buildVer}\`) • ${platformTag}` : `Windows • ${platformTag}`;
+
+  let downloadValue = `[Nhấn để tải (RDD)](${rddUrl})`;
+  if (olderVersion) {
+    downloadValue += ` • [${olderLabel}](${buildRddUrl(olderVersion)})`;
+  }
+
+  const footerText = olderVersion ? `WEAO Tracker • ${olderLabel}: ${olderVersion}` : 'WEAO Tracker';
+
   const embed = new EmbedBuilder()
     .setTitle(title)
     .setDescription(description)
     .setColor(color)
     .setThumbnail(ROBLOX_ICON_URL)
     .addFields(
-      {
-        name: 'Platform',
-        value: buildVer ? `Windows (\`${buildVer}\`)` : 'Windows',
-      },
-      {
-        name: 'Version Hash',
-        value: `\`${versionHash}\``,
-      },
-      {
-        name: 'Date',
-        value: formatDateValue(timestamp, target.WindowsDate),
-      },
-    );
-
-  if (!isFutureMode && resolvedType !== 'current' && future?.Windows && future.Windows !== versionHash) {
-    embed.addFields({
-      name: 'Future Update',
-      value: `\`${future.Windows}\` • [Tải (RDD)](${buildRddUrl(future.Windows)})`,
-    });
-  }
-
-  let downloadValue = `[Nhấn để tải (RDD)](${rddUrl})`;
-  if (!isFutureMode && past?.Windows) {
-    downloadValue += ` • [Bản cũ](${buildRddUrl(past.Windows)})`;
-  }
-
-  embed
-    .addFields({ name: 'Download', value: downloadValue })
-    .setFooter({ text: 'WEAO Tracker' })
+      { name: 'Platform', value: platformValue },
+      { name: 'Version Hash', value: `\`${versionHash}\`` },
+      { name: 'Date', value: formatDateValue(timestamp, target.WindowsDate) },
+      { name: 'Download', value: downloadValue },
+    )
+    .setFooter({ text: footerText })
     .setTimestamp();
 
   return { embeds: [embed], components: [buildLinkRow(rddUrl)] };
