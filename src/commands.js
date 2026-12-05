@@ -309,5 +309,34 @@ const roblox = new SlashCommandBuilder()
       .setDescription('Xem thông tin cấu hình kênh thông báo Roblox của server'),
   );
 
-export const commandData = [tts, join, leave, skip, say, value, wfl, roblox].map((c) => c.toJSON());
+// --- Valorant Daily Store Commands ---
+const val = new SlashCommandBuilder()
+  .setName('val')
+  .setDescription('Kiểm tra Daily Store Valorant cá nhân')
+  .addSubcommand((s) =>
+    s
+      .setName('login')
+      .setDescription('Đăng nhập Riot bằng username & password (chỉ dùng 1 lần, không lưu mật khẩu)')
+      .addStringOption((o) => o.setName('username').setDescription('Tên đăng nhập Riot').setRequired(true))
+      .addStringOption((o) => o.setName('password').setDescription('Mật khẩu Riot').setRequired(true)),
+  )
+  .addSubcommand((s) =>
+    s
+      .setName('2fa')
+      .setDescription('Nhập mã xác thực 2 bước (2FA) từ email sau khi chạy /val login')
+      .addStringOption((o) => o.setName('code').setDescription('Mã OTP 6 số').setRequired(true)),
+  )
+  .addSubcommand((s) =>
+    s
+      .setName('cookies')
+      .setDescription('Đăng nhập bằng cookie ssid (khuyên dùng nếu /val login bị Riot chặn hCaptcha)')
+      .addStringOption((o) =>
+        o.setName('ssid').setDescription('Giá trị cookie ssid từ auth.riotgames.com').setRequired(true),
+      ),
+  )
+  .addSubcommand((s) => s.setName('store').setDescription('Xem 4 skin Daily Store hôm nay kèm ảnh và giá VP'))
+  .addSubcommand((s) => s.setName('status').setDescription('Xem tài khoản Riot đang liên kết'))
+  .addSubcommand((s) => s.setName('forget').setDescription('Đăng xuất và xóa toàn bộ token Valorant đã lưu'));
+
+export const commandData = [tts, join, leave, skip, say, value, wfl, roblox, val].map((c) => c.toJSON());
 export { PermissionFlagsBits };

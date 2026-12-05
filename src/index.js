@@ -41,6 +41,15 @@ import {
   checkRobloxUpdate,
   ROBLOX_ICON_URL,
 } from './roblox.js';
+import {
+  loginWithCredentials,
+  loginWithSsid,
+  submit2FACode,
+  fetchDailyStore,
+  buildStoreEmbeds,
+  forgetValorantUser,
+  getValorantStatus,
+} from './valorant.js';
 
 if (!process.env.DISCORD_TOKEN) {
   console.error('Thiếu DISCORD_TOKEN trong biến môi trường!');
@@ -249,6 +258,8 @@ client.on(Events.InteractionCreate, async (i) => {
         return await handleTradeCommand(i, member);
       case 'roblox':
         return await handleRobloxCommand(i, cfg, member);
+      case 'val':
+        return await handleValorantCommand(i);
     }
   } catch (e) {
     console.error('[cmd] Lỗi:', e);
@@ -819,6 +830,77 @@ async function handleRobloxCommand(i, cfg, member) {
         .setFooter({ text: 'Dùng /roblox check để kiểm tra phiên bản mới nhất ngay lập tức' });
 
       return i.reply({ embeds: [embed] });
+    }
+  }
+}
+
+async function handleValorantCommand(i) {
+  const sub = i.options.getSubcommand();
+
+  switch (sub) {
+    case 'login': {
+      await i.deferReply({ flags: ephemeral });
+      const username = i.options.getString('username');
+      const password = i.options.getString('password');
+      const res = await loginWithCredentials(i.user.id, username, password);
+      if (res.status === '2fa_required') {
+        return i.editReply(
+          `🔐 Tài khoản bật xác thực 2 bước (2FA). Riot đã gửi mã về **${res.emailHint}**.\nHãy nhập lệnh \`/val 2fa code:<mã_6_số>\` trong vòng 5 phút để hoàn tất đăng nhập.`,
+        );
+      }
+      return i.editReply(
+        `✅ Đã liên kết tài khoản Riot **${res.riotId}** (khu vực **${res.region.toUpperCase()}**).\n🔒 Mật khẩu không được lưu lại; chỉ token phiên đã mã hóa được lưu để check \`/val store\`.`,
+      );
+    }
+
+    case '2fa': {
+      await i.deferReply({ flags: ephemeral });
+      const code = i.options.getString('code');
+      const res = await submit2FACode(i.user.id, code);
+      return i.editReply(
+        `✅ Xác thực 2FA thành công! Đã liên kết **${res.riotId}** (khu vực **${res.region.toUpperCase()}**). Dùng \`/val store\` để xem shop hôm nay.`,
+      );
+    }
+
+    case 'cookies': {
+      await i.deferReply({ flags: ephemeral });
+      const ssid = i.options.getString('ssid');
+      const res = await loginWithSsid(i.user.id, ssid);
+      return i.editReply(
+        `✅ Đã liên kết qua cookie \`ssid\` thành công!\n🎮 Tài khoản: **${res.riotId}** (khu vực **${res.region.toUpperCase()}**)\nDùng \`/val store\` để xem cửa hàng hôm nay.`,
+      );
+    }
+
+    case 'store': {
+      await i.deferReply();
+      const store = await fetchDailyStore(i.user.id);
+      const embeds = buildStoreEmbeds(store);
+      return i.editReply({ embeds });
+    }
+
+    case 'status': {
+      const val = getValorantStatus(i.user.id);
+      if (!val) {
+        return i.reply({
+          content: 'ℹ️ Bạn chưa liên kết tài khoản Valorant nào. Dùng `/val login` hoặc `/val cookies` để bắt đầu.',
+          flags: ephemeral,
+        });
+      }
+      const updated = val.updatedAt ? `<t:${Math.floor(val.updatedAt / 1000)}:R>` : 'Không rõ';
+      return i.reply({
+        content: `🎮 Tài khoản Riot đang liên kết: **${val.riotId}**\n🌍 Khu vực: **${(val.region || 'ap').toUpperCase()}**\n🕒 Cập nhật phiên gần nhất: ${updated}`,
+        flags: ephemeral,
+      });
+    }
+
+    case 'forget': {
+      const removed = forgetValorantUser(i.user.id);
+      return i.reply({
+        content: removed
+          ? '🗑️ Đã xóa toàn bộ token và thông tin Valorant của bạn khỏi bot.'
+          : 'ℹ️ Bạn chưa có dữ liệu Valorant nào được lưu.',
+        flags: ephemeral,
+      });
     }
   }
 }
