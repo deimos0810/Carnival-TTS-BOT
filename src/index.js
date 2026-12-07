@@ -65,6 +65,18 @@ const client = new Client({
   ],
 });
 
+client.on(Events.Error, (e) => console.error('[discord:error]', e));
+client.on(Events.Warn, (w) => console.warn('[discord:warn]', w));
+client.on(Events.ShardError, (e, id) => console.error(`[discord:shardError #${id}]`, e));
+client.on(Events.ShardDisconnect, (ev, id) =>
+  console.warn(`[discord:shardDisconnect #${id}] code=${ev.code} reason=${ev.reason || 'none'}`),
+);
+client.rest.on('rateLimited', (info) =>
+  console.warn(
+    `[discord:rateLimited] route=${info.route} retryAfter=${info.retryAfter}ms global=${info.global}`,
+  ),
+);
+
 startServer(() => ({
   bot: client.user?.tag ?? null,
   ready: client.isReady(),
@@ -957,4 +969,19 @@ process.on('unhandledRejection', (e) => console.error('[unhandledRejection]', e)
 process.on('uncaughtException', (e) => console.error('[uncaughtException]', e));
 
 await initStore();
-await client.login(process.env.DISCORD_TOKEN);
+console.log('[bot] Đang đăng nhập Discord...');
+const loginWarnTimer = setTimeout(() => {
+  if (!client.isReady()) {
+    console.warn(
+      '[bot] Cảnh báo: Đăng nhập Discord quá 15s chưa xong (có thể IP Render đang bị Discord rate-limit/chặn REST hoặc Gateway).',
+    );
+  }
+}, 15_000);
+try {
+  await client.login(process.env.DISCORD_TOKEN);
+} catch (err) {
+  console.error('[bot] Lỗi đăng nhập Discord:', err);
+  process.exit(1);
+} finally {
+  clearTimeout(loginWarnTimer);
+}
