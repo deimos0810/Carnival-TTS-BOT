@@ -109,12 +109,23 @@ function parseTokensFromUri(uri) {
   return { accessToken, idToken, expiresIn };
 }
 
-function normalizeSsidInput(raw) {
-  let s = raw.trim().replace(/^['"]|['"]$/g, '');
-  if (s.startsWith('ssid=')) s = s.slice(5);
-  const semi = s.indexOf(';');
-  if (semi !== -1) s = s.slice(0, semi);
-  return s.trim().replace(/^['"]|['"]$/g, '');
+function parseCookieInput(raw) {
+  const s = raw.trim().replace(/^['"]|['"]$/g, '');
+  if (!s) return null;
+  // Nếu là chuỗi nhiều cookie dạng "ssid=...; tdid=..."
+  if (s.includes('=')) {
+    const jar = {};
+    for (const part of s.split(';')) {
+      const idx = part.indexOf('=');
+      if (idx > 0) {
+        const k = part.slice(0, idx).trim();
+        const v = part.slice(idx + 1).trim().replace(/^['"]|['"]$/g, '');
+        if (k && v) jar[k] = v;
+      }
+    }
+    return jar.ssid ? jar : null;
+  }
+  return { ssid: s };
 }
 
 // ---------------- Metadata Sync (valorant-api.com) ----------------
@@ -222,18 +233,18 @@ async function fetchRiotSessionDetails(accessToken, idToken) {
   };
 }
 
-async function authorizeWithSsid(url, ssid) {
+async function authorizeWithSsid(url, cookieJar) {
   const res = await fetch(url, {
     method: 'GET',
     redirect: 'manual',
     headers: {
-      Cookie: `ssid=${ssid}`,
+      Cookie: formatCookieHeader(cookieJar),
       'User-Agent': RIOT_USER_AGENT,
     },
   });
 
   const location = res.headers.get('location') || '';
-  const cookies = extractCookies(res.headers, { ssid });
+  const cookies = extractCookies(res.headers, cookieJar);
   const tokens = parseTokensFromUri(location);
 
   let safeLoc = '';
@@ -251,7 +262,7 @@ async function authorizeWithSsid(url, ssid) {
 }
 
 export async function loginWithSsid(discordUserId, rawSsid) {
-  // Hỗ trợ dán thẳng URL redirect chứa #access_token=... (cách chắc chắn 100% khi Riot chặn/redirect ssid)
+  // Hỗ trợ dán thẳng URL redirect chứa #access_token=...
   const directTokens = parseTokensFromUri(rawSsid.trim());
   if (directTokens) {
     const details = await fetchRiotSessionDetails(directTokens.accessToken, directTokens.idToken);
@@ -267,17 +278,17 @@ export async function loginWithSsid(discordUserId, rawSsid) {
     return details;
   }
 
-  const ssid = normalizeSsidInput(rawSsid);
-  if (!ssid || ssid.length < 20) {
+  const cookieJar = parseCookieInput(rawSsid);
+  if (!cookieJar?.ssid || cookieJar.ssid.length < 20) {
     throw new Error(
-      'Giá trị không hợp lệ. Hãy dán cookie `ssid` hoặc dán thẳng URL `https://playvalorant.com/...#access_token=...`.',
+      'Giá trị không hợp lệ. Hãy dán cookie `ssid` (hoặc `ssid=...; tdid=...`) từ `auth.riotgames.com`, hoặc dán URL `#access_token=...`.',
     );
   }
 
-  let attempt = await authorizeWithSsid(RIOT_AUTHORIZE_URL, ssid);
+  let attempt = await authorizeWithSsid(RIOT_AUTHORIZE_URL, cookieJar);
 
   if (!attempt.tokens && attempt.status !== 403 && attempt.status !== 429) {
-    attempt = await authorizeWithSsid(RIOT_CLIENT_AUTHORIZE_URL, ssid);
+    attempt = await authorizeWithSsid(RIOT_CLIENT_AUTHORIZE_URL, cookieJar);
   }
 
   if (attempt.status === 403 || attempt.status === 429) {
@@ -289,14 +300,20 @@ export async function loginWithSsid(discordUserId, rawSsid) {
   if (!attempt.tokens) {
     const detail = attempt.safeLoc ? ` (HTTP ${attempt.status} → ${attempt.safeLoc})` : ` (HTTP ${attempt.status})`;
     throw new Error(
-      `Riot từ chối đổi cookie \`ssid\`${detail} (do Riot đổi cơ chế hoặc IP server khác IP trình duyệt).\n👉 **Cách chắc chắn 100%:** Trên trình duyệt đã đăng nhập Riot, mở link:\n<https://auth.riotgames.com/authorize?redirect_uri=https%3A%2F%2Fplayvalorant.com%2Fopt_in&client_id=play-valorant-web-prod&response_type=token%20id_token&nonce=1&scope=account%20openid>\nSau khi trang chuyển sang \`playvalorant.com\`, copy **toàn bộ URL trên thanh địa chỉ** (có \`#access_token=...\`) và dán vào \`/val cookies\`.`,
+      `Riot từ chối đổi cookie \`ssid\`${detail}.\n` +
+        `• Nếu bạn muốn **lưu dài hạn**, hãy kiểm tra cookie \`ssid\` ở **` +
+        `https://auth.riotgames.com` +
+        `** (không phải \`authenticate.riotgames.com\`) phải có hạn dài ngày (không phải \`Session\`), hoặc dán kèm \`ssid=...; tdid=...\`.\n` +
+        `• Nếu Riot vẫn chặn từ IP Render, mở link sau trên trình duyệt đã đăng nhập Riot rồi dán URL \`#access_token=...\` vào \`/val cookies\`:\n` +
+        `<https://auth.riotgames.com/authorize?redirect_uri=https%3A%2F%2Fplayvalorant.com%2Fopt_in&client_id=play-valorant-web-prod&response_type=token%20id_token&nonce=1&scope=account%20openid>`,
     );
   }
 
   const { tokens, cookies } = attempt;
   const details = await fetchRiotSessionDetails(tokens.accessToken, tokens.idToken);
+  const persistedCookies = Object.keys(cookies).length > 1 ? formatCookieHeader(cookies) : cookies.ssid;
   saveValorantUser(discordUserId, {
-    ssid: cookies.ssid || ssid,
+    ssid: persistedCookies,
     accessToken: tokens.accessToken,
     entitlementsToken: details.entitlementsToken,
     expiresAt: Date.now() + tokens.expiresIn * 1000,
@@ -456,7 +473,7 @@ function saveValorantUser(discordUserId, session) {
     puuid: session.puuid,
     riotId: session.riotId,
     region: session.region,
-    ssidEnc: encryptText(session.ssid),
+    ssidEnc: session.ssid ? encryptText(session.ssid) : u.valorant?.ssidEnc || null,
     accessTokenEnc: encryptText(session.accessToken),
     entitlementsTokenEnc: encryptText(session.entitlementsToken),
     expiresAt: session.expiresAt,
