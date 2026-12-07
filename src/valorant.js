@@ -251,9 +251,27 @@ async function authorizeWithSsid(url, ssid) {
 }
 
 export async function loginWithSsid(discordUserId, rawSsid) {
+  // Hỗ trợ dán thẳng URL redirect chứa #access_token=... (cách chắc chắn 100% khi Riot chặn/redirect ssid)
+  const directTokens = parseTokensFromUri(rawSsid.trim());
+  if (directTokens) {
+    const details = await fetchRiotSessionDetails(directTokens.accessToken, directTokens.idToken);
+    saveValorantUser(discordUserId, {
+      ssid: null,
+      accessToken: directTokens.accessToken,
+      entitlementsToken: details.entitlementsToken,
+      expiresAt: Date.now() + directTokens.expiresIn * 1000,
+      puuid: details.puuid,
+      riotId: details.riotId,
+      region: details.region,
+    });
+    return details;
+  }
+
   const ssid = normalizeSsidInput(rawSsid);
   if (!ssid || ssid.length < 20) {
-    throw new Error('Cookie `ssid` không hợp lệ. Hãy copy đúng giá trị của cookie `ssid` từ `auth.riotgames.com`.');
+    throw new Error(
+      'Giá trị không hợp lệ. Hãy dán cookie `ssid` hoặc dán thẳng URL `https://playvalorant.com/...#access_token=...`.',
+    );
   }
 
   let attempt = await authorizeWithSsid(RIOT_AUTHORIZE_URL, ssid);
@@ -271,7 +289,7 @@ export async function loginWithSsid(discordUserId, rawSsid) {
   if (!attempt.tokens) {
     const detail = attempt.safeLoc ? ` (HTTP ${attempt.status} → ${attempt.safeLoc})` : ` (HTTP ${attempt.status})`;
     throw new Error(
-      `Cookie \`ssid\` đã hết hạn hoặc không hợp lệ${detail}. Hãy đăng nhập lại trên \`account.riotgames.com\` (nhớ tick giữ đăng nhập) và lấy \`ssid\` từ \`auth.riotgames.com\`.`,
+      `Riot từ chối đổi cookie \`ssid\`${detail} (do Riot đổi cơ chế hoặc IP server khác IP trình duyệt).\n👉 **Cách chắc chắn 100%:** Trên trình duyệt đã đăng nhập Riot, mở link:\n<https://auth.riotgames.com/authorize?redirect_uri=https%3A%2F%2Fplayvalorant.com%2Fopt_in&client_id=play-valorant-web-prod&response_type=token%20id_token&nonce=1&scope=account%20openid>\nSau khi trang chuyển sang \`playvalorant.com\`, copy **toàn bộ URL trên thanh địa chỉ** (có \`#access_token=...\`) và dán vào \`/val cookies\`.`,
     );
   }
 
