@@ -5,6 +5,8 @@ import { getUser, save } from './store.js';
 const RIOT_AUTH_URL = 'https://auth.riotgames.com/api/v1/authorization';
 const RIOT_AUTHORIZE_URL =
   'https://auth.riotgames.com/authorize?redirect_uri=https%3A%2F%2Fplayvalorant.com%2Fopt_in&client_id=play-valorant-web-prod&response_type=token%20id_token&nonce=1&scope=account%20openid';
+const RIOT_CLIENT_AUTHORIZE_URL =
+  'https://auth.riotgames.com/authorize?redirect_uri=http%3A%2F%2Flocalhost%2Fredirect&client_id=riot-client&response_type=token%20id_token&nonce=1&scope=account%20openid';
 const RIOT_ENTITLEMENTS_URL = 'https://entitlements.auth.riotgames.com/api/token/v1';
 const RIOT_USERINFO_URL = 'https://auth.riotgames.com/userinfo';
 const RIOT_GEO_URL = 'https://riot-geo.pas.si.riotgames.com/pas/v1/product/valorant';
@@ -108,11 +110,11 @@ function parseTokensFromUri(uri) {
 }
 
 function normalizeSsidInput(raw) {
-  let s = raw.trim();
+  let s = raw.trim().replace(/^['"]|['"]$/g, '');
   if (s.startsWith('ssid=')) s = s.slice(5);
   const semi = s.indexOf(';');
   if (semi !== -1) s = s.slice(0, semi);
-  return s.trim();
+  return s.trim().replace(/^['"]|['"]$/g, '');
 }
 
 // ---------------- Metadata Sync (valorant-api.com) ----------------
@@ -220,13 +222,8 @@ async function fetchRiotSessionDetails(accessToken, idToken) {
   };
 }
 
-export async function loginWithSsid(discordUserId, rawSsid) {
-  const ssid = normalizeSsidInput(rawSsid);
-  if (!ssid || ssid.length < 20) {
-    throw new Error('Cookie `ssid` không hợp lệ. Hãy copy đúng giá trị của cookie `ssid` từ `auth.riotgames.com`.');
-  }
-
-  const res = await fetch(RIOT_AUTHORIZE_URL, {
+async function authorizeWithSsid(url, ssid) {
+  const res = await fetch(url, {
     method: 'GET',
     redirect: 'manual',
     headers: {
@@ -239,12 +236,46 @@ export async function loginWithSsid(discordUserId, rawSsid) {
   const cookies = extractCookies(res.headers, { ssid });
   const tokens = parseTokensFromUri(location);
 
-  if (!tokens) {
+  let safeLoc = '';
+  if (location) {
+    try {
+      const u = new URL(location);
+      safeLoc = `${u.origin}${u.pathname}`;
+    } catch {
+      safeLoc = location.split(/[?#]/)[0].slice(0, 80);
+    }
+  }
+  console.log(`[valorant] authorize status=${res.status} location=${safeLoc || 'none'} hasTokens=${Boolean(tokens)}`);
+
+  return { status: res.status, safeLoc, cookies, tokens };
+}
+
+export async function loginWithSsid(discordUserId, rawSsid) {
+  const ssid = normalizeSsidInput(rawSsid);
+  if (!ssid || ssid.length < 20) {
+    throw new Error('Cookie `ssid` không hợp lệ. Hãy copy đúng giá trị của cookie `ssid` từ `auth.riotgames.com`.');
+  }
+
+  let attempt = await authorizeWithSsid(RIOT_AUTHORIZE_URL, ssid);
+
+  if (!attempt.tokens && attempt.status !== 403 && attempt.status !== 429) {
+    attempt = await authorizeWithSsid(RIOT_CLIENT_AUTHORIZE_URL, ssid);
+  }
+
+  if (attempt.status === 403 || attempt.status === 429) {
     throw new Error(
-      'Cookie `ssid` đã hết hạn hoặc không hợp lệ. Hãy đăng nhập lại trên `account.riotgames.com` và lấy `ssid` mới.',
+      `Riot/Cloudflare đang chặn kết nối từ IP server (HTTP ${attempt.status}). Hãy thử lại sau hoặc dùng server/IP khác.`,
     );
   }
 
+  if (!attempt.tokens) {
+    const detail = attempt.safeLoc ? ` (HTTP ${attempt.status} → ${attempt.safeLoc})` : ` (HTTP ${attempt.status})`;
+    throw new Error(
+      `Cookie \`ssid\` đã hết hạn hoặc không hợp lệ${detail}. Hãy đăng nhập lại trên \`account.riotgames.com\` (nhớ tick giữ đăng nhập) và lấy \`ssid\` từ \`auth.riotgames.com\`.`,
+    );
+  }
+
+  const { tokens, cookies } = attempt;
   const details = await fetchRiotSessionDetails(tokens.accessToken, tokens.idToken);
   saveValorantUser(discordUserId, {
     ssid: cookies.ssid || ssid,
