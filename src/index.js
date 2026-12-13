@@ -63,11 +63,17 @@ const client = new Client({
     GatewayIntentBits.MessageContent,
     GatewayIntentBits.GuildVoiceStates,
   ],
+  rest: {
+    timeout: 15_000,
+    rejectOnRateLimit: (info) => info.global || info.timeToReset > 15_000,
+  },
 });
 
 const FATAL_WS_CLOSE_CODES = new Set([4004, 4010, 4011, 4012, 4013, 4014]);
 let hasLoggedInOnce = false;
 let lastReadyAt = Date.now();
+let loginAttempt = 0;
+let lastLoginError = null;
 
 client.on(Events.Error, (e) => console.error('[discord:error]', e));
 client.on(Events.Warn, (w) => console.warn('[discord:warn]', w));
@@ -106,6 +112,8 @@ const httpServer = startServer(() => ({
   ready: client.isReady(),
   wsStatus: client.ws.status,
   wsPing: Number.isFinite(client.ws.ping) ? Math.round(client.ws.ping) : null,
+  loginAttempt,
+  lastLoginError,
   guilds: client.guilds.cache.size,
   voice: sessionCount(),
   engine: engineName(),
@@ -1032,9 +1040,23 @@ async function loginWithTimeout(timeoutMs = 45_000) {
   }
 }
 
+async function probeDiscordGatewayRest() {
+  try {
+    const res = await fetch('https://discord.com/api/v10/gateway/bot', {
+      headers: { Authorization: `Bot ${process.env.DISCORD_TOKEN}` },
+      signal: AbortSignal.timeout(8_000),
+    });
+    const retryAfter = res.headers.get('retry-after');
+    return `HTTP ${res.status}${retryAfter ? ` (retry-after=${retryAfter}s)` : ''}`;
+  } catch (e) {
+    return `fetch error: ${e?.message || e}`;
+  }
+}
+
 async function loginWithRetry() {
-  const backoffMs = [5_000, 15_000, 30_000];
+  const backoffMs = [10_000];
   for (let attempt = 1; attempt <= backoffMs.length + 1; attempt++) {
+    loginAttempt = attempt;
     console.log(`[bot] Đang đăng nhập Discord (lần ${attempt})...`);
     const loginWarnTimer = setTimeout(() => {
       if (!client.isReady()) {
@@ -1045,12 +1067,16 @@ async function loginWithRetry() {
     }, 15_000);
 
     try {
-      await loginWithTimeout(45_000);
+      await loginWithTimeout(30_000);
       hasLoggedInOnce = true;
       lastReadyAt = Date.now();
+      lastLoginError = null;
       return;
     } catch (err) {
-      console.error(`[bot] Lỗi đăng nhập Discord (lần ${attempt}):`, err?.message || err);
+      const msg = err?.message || String(err);
+      const probe = await probeDiscordGatewayRest();
+      lastLoginError = `${msg} | gateway/bot: ${probe}`;
+      console.error(`[bot] Lỗi đăng nhập Discord (lần ${attempt}): ${lastLoginError}`);
       try {
         client.destroy();
       } catch {}
