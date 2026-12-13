@@ -65,21 +65,47 @@ const client = new Client({
   ],
 });
 
+const FATAL_WS_CLOSE_CODES = new Set([4004, 4010, 4011, 4012, 4013, 4014]);
+let hasLoggedInOnce = false;
+let lastReadyAt = Date.now();
+
 client.on(Events.Error, (e) => console.error('[discord:error]', e));
 client.on(Events.Warn, (w) => console.warn('[discord:warn]', w));
+client.on(Events.ShardReady, (id) => {
+  lastReadyAt = Date.now();
+  console.log(`[discord:shardReady #${id}]`);
+});
+client.on(Events.ShardResume, (id, replayed) => {
+  lastReadyAt = Date.now();
+  console.log(`[discord:shardResume #${id}] replayed=${replayed}`);
+});
+client.on(Events.ShardReconnecting, (id) => {
+  console.warn(`[discord:shardReconnecting #${id}] Đang kết nối lại Gateway...`);
+});
 client.on(Events.ShardError, (e, id) => console.error(`[discord:shardError #${id}]`, e));
-client.on(Events.ShardDisconnect, (ev, id) =>
-  console.warn(`[discord:shardDisconnect #${id}] code=${ev.code} reason=${ev.reason || 'none'}`),
-);
+client.on(Events.ShardDisconnect, (ev, id) => {
+  console.warn(`[discord:shardDisconnect #${id}] code=${ev.code} reason=${ev.reason || 'none'}`);
+  if (FATAL_WS_CLOSE_CODES.has(ev.code)) {
+    console.error(`[discord] Mã đóng kết nối nghiêm trọng (${ev.code}), thoát để Render khởi động lại.`);
+    process.exit(1);
+  }
+});
+client.on(Events.Invalidated, async () => {
+  console.error('[discord] Phiên Gateway bị vô hiệu hóa (Invalidated), đang lưu dữ liệu và khởi động lại...');
+  await flushNow().catch(() => {});
+  process.exit(1);
+});
 client.rest.on('rateLimited', (info) =>
   console.warn(
     `[discord:rateLimited] route=${info.route} retryAfter=${info.retryAfter}ms global=${info.global}`,
   ),
 );
 
-startServer(() => ({
+const httpServer = startServer(() => ({
   bot: client.user?.tag ?? null,
   ready: client.isReady(),
+  wsStatus: client.ws.status,
+  wsPing: Number.isFinite(client.ws.ping) ? Math.round(client.ws.ping) : null,
   guilds: client.guilds.cache.size,
   voice: sessionCount(),
   engine: engineName(),
@@ -115,11 +141,10 @@ function cleanMessage(msg, maxLength) {
   return t;
 }
 
-// ---------------- Ready & Guild Events ----------------
-client.once(Events.ClientReady, async (c) => {
-  console.log(`[bot] Đăng nhập: ${c.user.tag} | ${c.guilds.cache.size} server`);
+let syncInterval = null;
+let robloxInterval = null;
 
-  // Đăng ký slash command tức thì cho TẤT CẢ các server bot đang tham gia
+async function registerCommands(c) {
   for (const guild of c.guilds.cache.values()) {
     try {
       await guild.commands.set(commandData);
@@ -128,9 +153,18 @@ client.once(Events.ClientReady, async (c) => {
       console.warn(`[bot] Không thể đăng ký lệnh cho ${guild.name}:`, e.message);
     }
   }
+  await c.application.commands
+    .set(commandData)
+    .catch((e) => console.warn('[bot] Lỗi đăng ký global:', e.message));
+}
 
-  // Đồng thời đăng ký global
-  c.application.commands.set(commandData).catch((e) => console.warn('[bot] Lỗi đăng ký global:', e.message));
+// ---------------- Ready & Guild Events ----------------
+client.once(Events.ClientReady, (c) => {
+  lastReadyAt = Date.now();
+  console.log(`[bot] Đăng nhập: ${c.user.tag} | ${c.guilds.cache.size} server`);
+
+  // Đăng ký slash command chạy nền để không chặn các tác vụ khởi động khác
+  void registerCommands(c);
 
   // Đồng bộ dữ liệu mới nhất từ Google Sheet khi bot vừa khởi động
   syncValues()
@@ -138,19 +172,23 @@ client.once(Events.ClientReady, async (c) => {
     .catch((e) => console.warn('[values] Chưa tải được sheet mới, đang dùng seed data:', e.message));
 
   // Tự động kiểm tra và cập nhật lại từ Google Sheet mỗi 30 phút một lần
-  setInterval(() => {
-    syncValues()
-      .then((n) => console.log(`[values] [Auto-Sync] Cập nhật thành công ${n} items từ Google Sheet!`))
-      .catch((e) => console.warn('[values] [Auto-Sync] Lỗi:', e.message));
-  }, 30 * 60 * 1000);
+  if (!syncInterval) {
+    syncInterval = setInterval(() => {
+      syncValues()
+        .then((n) => console.log(`[values] [Auto-Sync] Cập nhật thành công ${n} items từ Google Sheet!`))
+        .catch((e) => console.warn('[values] [Auto-Sync] Lỗi:', e.message));
+    }, 30 * 60 * 1000);
+  }
 
   // Khởi động trình theo dõi phiên bản Roblox PC Windows (WEAO API)
   checkRobloxUpdate(c).catch((e) => console.warn('[roblox] Lỗi kiểm tra lúc khởi động:', e.message));
 
   // Tự động kiểm tra bản cập nhật Roblox mỗi 3 phút
-  setInterval(() => {
-    checkRobloxUpdate(client).catch((e) => console.warn('[roblox] Lỗi tự động kiểm tra:', e.message));
-  }, 3 * 60 * 1000);
+  if (!robloxInterval) {
+    robloxInterval = setInterval(() => {
+      checkRobloxUpdate(client).catch((e) => console.warn('[roblox] Lỗi tự động kiểm tra:', e.message));
+    }, 3 * 60 * 1000);
+  }
 });
 
 // Tự động đăng ký slash command ngay khi bot được mời vào server mới
@@ -945,10 +983,22 @@ async function handleAutocomplete(i) {
 
 // ---------------- Shutdown Gracefully ----------------
 let isShuttingDown = false;
+let watchdogTimer = null;
+
 async function gracefulShutdown(signal) {
   if (isShuttingDown) return;
   isShuttingDown = true;
   console.log(`[bot] Nhận tín hiệu ${signal}, đang lưu toàn bộ dữ liệu an toàn trước khi thoát...`);
+  const forceExit = setTimeout(() => process.exit(1), 8_000);
+  forceExit.unref();
+
+  clearInterval(watchdogTimer);
+  clearInterval(syncInterval);
+  clearInterval(robloxInterval);
+
+  try {
+    httpServer?.close();
+  } catch {}
   try {
     await flushNow();
     console.log('[store] Đã lưu dữ liệu MongoDB & local backup thành công.');
@@ -964,24 +1014,101 @@ async function gracefulShutdown(signal) {
 process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
 
-// ---------------- Start ----------------
+// ---------------- Watchdog & Login ----------------
 process.on('unhandledRejection', (e) => console.error('[unhandledRejection]', e));
 process.on('uncaughtException', (e) => console.error('[uncaughtException]', e));
 
-await initStore();
-console.log('[bot] Đang đăng nhập Discord...');
-const loginWarnTimer = setTimeout(() => {
-  if (!client.isReady()) {
-    console.warn(
-      '[bot] Cảnh báo: Đăng nhập Discord quá 15s chưa xong (có thể IP Render đang bị Discord rate-limit/chặn REST hoặc Gateway).',
-    );
+async function loginWithTimeout(timeoutMs = 45_000) {
+  let timer;
+  try {
+    await Promise.race([
+      client.login(process.env.DISCORD_TOKEN),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`Discord login timeout sau ${timeoutMs / 1000}s`)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
   }
-}, 15_000);
-try {
-  await client.login(process.env.DISCORD_TOKEN);
-} catch (err) {
-  console.error('[bot] Lỗi đăng nhập Discord:', err);
-  process.exit(1);
-} finally {
-  clearTimeout(loginWarnTimer);
 }
+
+async function loginWithRetry() {
+  const backoffMs = [5_000, 15_000, 30_000];
+  for (let attempt = 1; attempt <= backoffMs.length + 1; attempt++) {
+    console.log(`[bot] Đang đăng nhập Discord (lần ${attempt})...`);
+    const loginWarnTimer = setTimeout(() => {
+      if (!client.isReady()) {
+        console.warn(
+          '[bot] Cảnh báo: Đăng nhập Discord quá 15s chưa xong (có thể IP Render đang bị Discord rate-limit/chặn REST hoặc Gateway).',
+        );
+      }
+    }, 15_000);
+
+    try {
+      await loginWithTimeout(45_000);
+      hasLoggedInOnce = true;
+      lastReadyAt = Date.now();
+      return;
+    } catch (err) {
+      console.error(`[bot] Lỗi đăng nhập Discord (lần ${attempt}):`, err?.message || err);
+      try {
+        client.destroy();
+      } catch {}
+      if (attempt > backoffMs.length) {
+        console.error('[bot] Đăng nhập thất bại sau nhiều lần thử, thoát để Render khởi động lại.');
+        await flushNow().catch(() => {});
+        process.exit(1);
+      }
+      const wait = backoffMs[attempt - 1];
+      console.log(`[bot] Thử lại sau ${wait / 1000}s...`);
+      await new Promise((r) => setTimeout(r, wait));
+    } finally {
+      clearTimeout(loginWarnTimer);
+    }
+  }
+}
+
+let lastWatchdogTick = Date.now();
+let recoveryAttempted = false;
+
+watchdogTimer = setInterval(async () => {
+  if (isShuttingDown) return;
+  const now = Date.now();
+  const loopLag = now - lastWatchdogTick - 30_000;
+  lastWatchdogTick = now;
+  if (loopLag > 10_000) {
+    console.warn(`[watchdog] Event loop bị chậm ${Math.round(loopLag / 1000)}s`);
+  }
+
+  if (client.isReady()) {
+    lastReadyAt = now;
+    recoveryAttempted = false;
+    return;
+  }
+
+  if (!hasLoggedInOnce) return;
+
+  const downMs = now - lastReadyAt;
+  if (downMs >= 180_000) {
+    console.error(`[watchdog] Bot mất kết nối Discord quá ${Math.round(downMs / 1000)}s, tự khởi động lại...`);
+    await flushNow().catch(() => {});
+    process.exit(1);
+  }
+
+  if (downMs >= 90_000 && !recoveryAttempted) {
+    recoveryAttempted = true;
+    console.warn(`[watchdog] Bot mất kết nối ${Math.round(downMs / 1000)}s, thử khôi phục kết nối Discord...`);
+    try {
+      client.destroy();
+      await loginWithTimeout(30_000);
+      lastReadyAt = Date.now();
+      recoveryAttempted = false;
+      console.log('[watchdog] Đã khôi phục kết nối Discord thành công!');
+    } catch (err) {
+      console.error('[watchdog] Khôi phục thất bại:', err?.message || err);
+    }
+  }
+}, 30_000);
+
+await initStore();
+await loginWithRetry();

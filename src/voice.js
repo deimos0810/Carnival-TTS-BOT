@@ -21,6 +21,7 @@ class TTSSession {
     this.channelId = channel.id;
     this.queue = [];
     this.busy = false;
+    this.destroyed = false;
 
     this.connection = joinVoiceChannel({
       channelId: channel.id,
@@ -67,7 +68,7 @@ class TTSSession {
   }
 
   async next() {
-    if (this.busy) return;
+    if (this.destroyed || this.busy) return;
     const item = this.queue.shift();
     if (!item) return;
     this.busy = true;
@@ -79,6 +80,7 @@ class TTSSession {
         mode: item.mode || guildCfg.ttsMode || 'smooth',
         voiceId: item.voiceId || guildCfg.voiceId || DEFAULT_VOICE_ID,
       });
+      if (this.destroyed) return;
       const resource = createAudioResource(Readable.from([mp3]), { inputType: StreamType.Arbitrary });
       this.player.play(resource);
     } catch (err) {
@@ -93,6 +95,7 @@ class TTSSession {
   }
 
   destroy() {
+    this.destroyed = true;
     this.queue = [];
     sessions.delete(this.guildId);
     try {

@@ -23,6 +23,7 @@ const defaultState = () => ({
 export let state = defaultState();
 let mongoCol = null;
 let saveTimer = null;
+let activeFlush = null;
 
 export async function initStore() {
   let localState = defaultState();
@@ -39,6 +40,7 @@ export async function initStore() {
       const client = new MongoClient(process.env.MONGODB_URI, {
         serverSelectionTimeoutMS: 8000,
         connectTimeoutMS: 8000,
+        socketTimeoutMS: 10000,
       });
       await client.connect();
       mongoCol = client.db(process.env.MONGODB_DB || 'gpo_tts_bot').collection('state');
@@ -106,22 +108,28 @@ export async function flushNow() {
 }
 
 async function flush() {
-  // 1. Luôn ghi ra file backup cục bộ
-  try {
-    await fs.mkdir(path.dirname(DATA_FILE), { recursive: true });
-    await fs.writeFile(DATA_FILE, JSON.stringify(state, null, 2), 'utf8');
-  } catch (e) {
-    console.error('[store] Lỗi ghi file local backup:', e.message);
-  }
-
-  // 2. Ghi lên MongoDB Atlas (đám mây vĩnh viễn, không mất khi restart/deploy)
-  if (mongoCol) {
+  if (activeFlush) return activeFlush;
+  activeFlush = (async () => {
+    // 1. Luôn ghi ra file backup cục bộ
     try {
-      await mongoCol.updateOne({ _id: 'state' }, { $set: { data: state, updatedAt: new Date() } }, { upsert: true });
+      await fs.mkdir(path.dirname(DATA_FILE), { recursive: true });
+      await fs.writeFile(DATA_FILE, JSON.stringify(state, null, 2), 'utf8');
     } catch (e) {
-      console.error('[store] Lỗi ghi MongoDB:', e.message);
+      console.error('[store] Lỗi ghi file local backup:', e.message);
     }
-  }
+
+    // 2. Ghi lên MongoDB Atlas (đám mây vĩnh viễn, không mất khi restart/deploy)
+    if (mongoCol) {
+      try {
+        await mongoCol.updateOne({ _id: 'state' }, { $set: { data: state, updatedAt: new Date() } }, { upsert: true });
+      } catch (e) {
+        console.error('[store] Lỗi ghi MongoDB:', e.message);
+      }
+    }
+  })().finally(() => {
+    activeFlush = null;
+  });
+  return activeFlush;
 }
 
 export function getGuild(id) {

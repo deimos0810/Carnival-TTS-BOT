@@ -49,6 +49,10 @@ let lastMetadataSync = 0;
 // Lưu phiên 2FA tạm thời trong RAM (tự hết hạn sau 5 phút)
 const pending2FA = new Map(); // discordUserId -> { cookies, expiresAt, emailHint }
 
+function fetchWithTimeout(url, options = {}, timeoutMs = 15_000) {
+  return fetch(url, { ...options, signal: options.signal ?? AbortSignal.timeout(timeoutMs) });
+}
+
 // ---------------- Encryption Helpers ----------------
 function getEncryptionKey() {
   const secret = process.env.VALORANT_SECRET || process.env.DISCORD_TOKEN || 'local-dev-fallback-key';
@@ -98,9 +102,17 @@ function formatCookieHeader(jar) {
 }
 
 function parseTokensFromUri(uri) {
-  const hashIdx = uri.indexOf('#');
-  const queryIdx = uri.indexOf('?');
-  const rawParams = hashIdx !== -1 ? uri.slice(hashIdx + 1) : queryIdx !== -1 ? uri.slice(queryIdx + 1) : '';
+  const trimmed = uri.trim();
+  const hashIdx = trimmed.indexOf('#');
+  const queryIdx = trimmed.indexOf('?');
+  let rawParams = '';
+  if (hashIdx !== -1) {
+    rawParams = trimmed.slice(hashIdx + 1);
+  } else if (queryIdx !== -1) {
+    rawParams = trimmed.slice(queryIdx + 1);
+  } else if (trimmed.includes('access_token=')) {
+    rawParams = trimmed;
+  }
   const params = new URLSearchParams(rawParams);
   const accessToken = params.get('access_token');
   const idToken = params.get('id_token');
@@ -136,9 +148,9 @@ export async function ensureValorantMetadata(force = false) {
   }
 
   const [verRes, tierRes, skinRes] = await Promise.all([
-    fetch('https://valorant-api.com/v1/version').then((r) => r.json()).catch(() => null),
-    fetch('https://valorant-api.com/v1/contenttiers').then((r) => r.json()).catch(() => null),
-    fetch('https://valorant-api.com/v1/weapons/skins').then((r) => r.json()).catch(() => null),
+    fetchWithTimeout('https://valorant-api.com/v1/version').then((r) => r.json()).catch(() => null),
+    fetchWithTimeout('https://valorant-api.com/v1/contenttiers').then((r) => r.json()).catch(() => null),
+    fetchWithTimeout('https://valorant-api.com/v1/weapons/skins').then((r) => r.json()).catch(() => null),
   ]);
 
   if (verRes?.data?.riotClientVersion) {
@@ -185,7 +197,7 @@ export async function ensureValorantMetadata(force = false) {
 // ---------------- Riot Auth Flow ----------------
 async function fetchRiotSessionDetails(accessToken, idToken) {
   const [entRes, userRes, geoRes] = await Promise.all([
-    fetch(RIOT_ENTITLEMENTS_URL, {
+    fetchWithTimeout(RIOT_ENTITLEMENTS_URL, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${accessToken}`,
@@ -194,7 +206,7 @@ async function fetchRiotSessionDetails(accessToken, idToken) {
       },
       body: '{}',
     }),
-    fetch(RIOT_USERINFO_URL, {
+    fetchWithTimeout(RIOT_USERINFO_URL, {
       method: 'GET',
       headers: {
         Authorization: `Bearer ${accessToken}`,
@@ -202,7 +214,7 @@ async function fetchRiotSessionDetails(accessToken, idToken) {
       },
     }),
     idToken
-      ? fetch(RIOT_GEO_URL, {
+      ? fetchWithTimeout(RIOT_GEO_URL, {
           method: 'PUT',
           headers: {
             Authorization: `Bearer ${accessToken}`,
@@ -214,7 +226,18 @@ async function fetchRiotSessionDetails(accessToken, idToken) {
       : Promise.resolve(null),
   ]);
 
-  if (!entRes.ok) throw new Error(`Không lấy được Entitlements Token (HTTP ${entRes.status})`);
+  if (!entRes.ok) {
+    const errBody = await entRes.text().catch(() => '');
+    console.error(`[valorant] entitlements failed status=${entRes.status} body=${errBody.slice(0, 200)}`);
+    if (entRes.status === 401) {
+      throw new Error(
+        `Không lấy được Entitlements Token (HTTP 401) — \`access_token\` đã hết hạn hoặc không phải từ \`client_id=riot-client\`.\n` +
+          `• Hãy mở link sau trên trình duyệt đã đăng nhập Riot (khi trang báo lỗi \`localhost\` không truy cập được là bình thường, chỉ cần copy toàn bộ URL trên thanh địa chỉ có \`#access_token=...\` rồi dán vào \`/val cookies\`):\n` +
+          `<${RIOT_CLIENT_AUTHORIZE_URL}>`,
+      );
+    }
+    throw new Error(`Không lấy được Entitlements Token (HTTP ${entRes.status})`);
+  }
   if (!userRes.ok) throw new Error(`Không lấy được thông tin tài khoản Riot (HTTP ${userRes.status})`);
 
   const entJson = await entRes.json();
@@ -234,7 +257,7 @@ async function fetchRiotSessionDetails(accessToken, idToken) {
 }
 
 async function authorizeWithSsid(url, cookieJar) {
-  const res = await fetch(url, {
+  const res = await fetchWithTimeout(url, {
     method: 'GET',
     redirect: 'manual',
     headers: {
@@ -285,10 +308,10 @@ export async function loginWithSsid(discordUserId, rawSsid) {
     );
   }
 
-  let attempt = await authorizeWithSsid(RIOT_AUTHORIZE_URL, cookieJar);
+  let attempt = await authorizeWithSsid(RIOT_CLIENT_AUTHORIZE_URL, cookieJar);
 
   if (!attempt.tokens && attempt.status !== 403 && attempt.status !== 429) {
-    attempt = await authorizeWithSsid(RIOT_CLIENT_AUTHORIZE_URL, cookieJar);
+    attempt = await authorizeWithSsid(RIOT_AUTHORIZE_URL, cookieJar);
   }
 
   if (attempt.status === 403 || attempt.status === 429) {
@@ -301,11 +324,9 @@ export async function loginWithSsid(discordUserId, rawSsid) {
     const detail = attempt.safeLoc ? ` (HTTP ${attempt.status} → ${attempt.safeLoc})` : ` (HTTP ${attempt.status})`;
     throw new Error(
       `Riot từ chối đổi cookie \`ssid\`${detail}.\n` +
-        `• Nếu bạn muốn **lưu dài hạn**, hãy kiểm tra cookie \`ssid\` ở **` +
-        `https://auth.riotgames.com` +
-        `** (không phải \`authenticate.riotgames.com\`) phải có hạn dài ngày (không phải \`Session\`), hoặc dán kèm \`ssid=...; tdid=...\`.\n` +
-        `• Nếu Riot vẫn chặn từ IP Render, mở link sau trên trình duyệt đã đăng nhập Riot rồi dán URL \`#access_token=...\` vào \`/val cookies\`:\n` +
-        `<https://auth.riotgames.com/authorize?redirect_uri=https%3A%2F%2Fplayvalorant.com%2Fopt_in&client_id=play-valorant-web-prod&response_type=token%20id_token&nonce=1&scope=account%20openid>`,
+        `• Riot hiện tại thường khóa \`ssid\` theo IP/thiết bị nên IP server (Render) không tự đổi được.\n` +
+        `• Cách chắc chắn nhất: mở link sau trên trình duyệt đã đăng nhập Riot (trang \`localhost\` báo không truy cập được là bình thường — copy toàn bộ URL \`http://localhost/redirect#access_token=...\` trên thanh địa chỉ rồi dán vào \`/val cookies\`):\n` +
+        `<${RIOT_CLIENT_AUTHORIZE_URL}>`,
     );
   }
 
@@ -327,7 +348,7 @@ export async function loginWithSsid(discordUserId, rawSsid) {
 
 export async function loginWithCredentials(discordUserId, username, password) {
   // Bước 1: Khởi tạo phiên auth lấy cookie ban đầu
-  const initRes = await fetch(RIOT_AUTH_URL, {
+  const initRes = await fetchWithTimeout(RIOT_AUTH_URL, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -351,7 +372,7 @@ export async function loginWithCredentials(discordUserId, username, password) {
   let cookies = extractCookies(initRes.headers);
 
   // Bước 2: Gửi username & password (KHÔNG lưu password)
-  const authRes = await fetch(RIOT_AUTH_URL, {
+  const authRes = await fetchWithTimeout(RIOT_AUTH_URL, {
     method: 'PUT',
     headers: {
       'Content-Type': 'application/json',
@@ -389,7 +410,7 @@ export async function submit2FACode(discordUserId, code) {
     throw new Error('Không có phiên chờ 2FA hoặc phiên đã hết hạn. Hãy chạy lại `/val login`.');
   }
 
-  const res = await fetch(RIOT_AUTH_URL, {
+  const res = await fetchWithTimeout(RIOT_AUTH_URL, {
     method: 'PUT',
     headers: {
       'Content-Type': 'application/json',
@@ -540,7 +561,7 @@ export async function fetchDailyStore(discordUserId) {
   let creds = await ensureValidTokens(discordUserId);
 
   const callStore = async (c) =>
-    fetch(`https://pd.${c.region}.a.pvp.net/store/v3/storefront/${c.puuid}`, {
+    fetchWithTimeout(`https://pd.${c.region}.a.pvp.net/store/v3/storefront/${c.puuid}`, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${c.accessToken}`,
