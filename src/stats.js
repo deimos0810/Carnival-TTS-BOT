@@ -42,21 +42,17 @@ function cleanText(str) {
 }
 
 function extractTabsFromHtml(html) {
-  const tokenRegex =
-    /"nmr":\["ksm","(t\.[a-z0-9]+)"\]|"ty":"is","ibi":\d+,"s":"((?:[^"\\]|\\.)*)"/g;
+  const regex =
+    /\{"ty":"nm","nmr":\["ksm","(t\.[a-z0-9]+)"\],"nmc":\{"ty":"is","ibi":\d+,"s":"((?:[^"\\]|\\.)*)"\}/g;
   const tabs = {};
-  let currentTab = null;
   let m;
-  while ((m = tokenRegex.exec(html)) !== null) {
-    if (m[1]) {
-      currentTab = m[1];
-    } else if (m[2] && currentTab) {
-      try {
-        const text = JSON.parse(`"${m[2]}"`);
-        tabs[currentTab] = (tabs[currentTab] || '') + text;
-      } catch {
-        // ignore malformed chunk
-      }
+  while ((m = regex.exec(html)) !== null) {
+    const tabId = m[1];
+    try {
+      const text = JSON.parse(`"${m[2]}"`);
+      tabs[tabId] = (tabs[tabId] || '') + text;
+    } catch {
+      // ignore malformed chunk
     }
   }
   return tabs;
