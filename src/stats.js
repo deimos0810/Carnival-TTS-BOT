@@ -23,6 +23,7 @@ const TAB_IDS = {
 export const STAT_CATEGORIES = [
   { name: '🥊 Fighting Style', value: 'fighting_style' },
   { name: '🍎 Fruit', value: 'fruit' },
+  { name: '⚔️ Weapon', value: 'weapon' },
   { name: '🛡️ Meta Items', value: 'meta' },
 ];
 
@@ -58,6 +59,8 @@ function extractTabsFromHtml(html) {
           ) {
             const tabId = cmd.nmr[1];
             tabs[tabId] = (tabs[tabId] || '') + cmd.nmc.s;
+          } else if (cmd.ty === 'is' && typeof cmd.s === 'string') {
+            tabs._default = (tabs._default || '') + cmd.s;
           }
         }
       }
@@ -154,44 +157,33 @@ function parseFruits(raw) {
   return items;
 }
 
-function parseWeaponM1(raw) {
-  if (!raw) return new Map();
-  const lines = cleanText(raw).split('\n');
-  const map = new Map();
-  let currentName = null;
-
-  const isCapLine = (line) =>
-    /^\d/.test(line) ||
-    /^(uncapped|n\/a|none|base|max)/i.test(line) ||
-    /buff/i.test(line);
-
-  for (const rawLine of lines) {
-    const line = rawLine.trim();
-    if (!line) continue;
-    if (!isCapLine(line)) {
-      currentName = line;
-      if (!map.has(currentName)) map.set(currentName, []);
-    } else if (currentName) {
-      map.get(currentName).push(line);
-    }
-  }
-  return map;
-}
-
-function parseWeapons(noBountyRaw, maxBountyRaw) {
-  const noBountyMap = parseWeaponM1(noBountyRaw);
-  const maxBountyMap = parseWeaponM1(maxBountyRaw);
-  const allNames = new Set([...noBountyMap.keys(), ...maxBountyMap.keys()]);
+function parseWeapons(raw) {
+  if (!raw) return [];
   const items = [];
-  for (const name of allNames) {
+  const rows = raw
+    .split('\u0012')
+    .map((r) => r.trim())
+    .filter(Boolean)
+    .map((r) =>
+      r
+        .split('\u001c')
+        .slice(1)
+        .map((c) => cleanText(c)),
+    );
+
+  for (const r of rows) {
+    const name = r[0];
+    if (!name || /^weapon name$/i.test(name)) continue;
+    if (r.length < 2) continue;
     items.push({
       key: name.toLowerCase(),
       name,
-      noBounty: noBountyMap.get(name) || [],
-      maxBounty: maxBountyMap.get(name) || [],
+      m1Damage: r[1] || '-',
+      skillDamage: r[2] || '-',
+      capIndicator: r[3] || '-',
     });
   }
-  return items.sort((a, b) => a.name.localeCompare(b.name));
+  return items;
 }
 
 function parseMetaItems(raw) {
@@ -244,7 +236,7 @@ export async function getStatData(forceRefresh = false) {
   const data = {
     fighting_style: parseFightingStyles(tabs[TAB_IDS.fightingStyles]),
     fruit: parseFruits(tabs[TAB_IDS.fruits]),
-    weapon: parseWeapons(tabs[TAB_IDS.weaponNoBounty], tabs[TAB_IDS.weaponMaxBounty]),
+    weapon: parseWeapons(tabs._default),
     meta: parseMetaItems(tabs[TAB_IDS.metaItems]),
   };
 
@@ -428,13 +420,19 @@ export function buildStatDetailEmbed(category, item) {
       });
     }
   } else if (category === 'weapon') {
-    const fmtCap = (arr) =>
-      arr.length
-        ? arr.map((l) => `• \`${l}\``).join('\n').slice(0, 1024)
-        : '_Không có dữ liệu_';
+    const fmt = (txt) =>
+      String(txt || '-')
+        .split('\n')
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .map((l) => `• ${l}`)
+        .join('\n')
+        .slice(0, 1024) || '-';
+
     embed.addFields(
-      { name: '📈 No Bounty M1 Cap', value: fmtCap(item.noBounty), inline: true },
-      { name: '🏴‍☠️ Max Bounty M1 Cap', value: fmtCap(item.maxBounty), inline: true },
+      { name: '💥 M1 Damage', value: `\`${formatCell(item.m1Damage)}\``, inline: false },
+      { name: '⚔️ Skill Name & Damage', value: fmt(item.skillDamage), inline: false },
+      { name: '📊 Cap Indicator', value: fmt(item.capIndicator), inline: false },
     );
   } else if (category === 'meta') {
     if (item.note) embed.setDescription(`> *${formatCell(item.note)}*`);
