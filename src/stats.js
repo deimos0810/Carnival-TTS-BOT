@@ -1,0 +1,398 @@
+import {
+  EmbedBuilder,
+  ActionRowBuilder,
+  StringSelectMenuBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  MessageFlags,
+} from 'discord.js';
+
+export const STAT_DOC_URL =
+  'https://docs.google.com/document/d/1vnWq7X1TKXg0b_7BT5-iZNc1UCGLL3K_oI9i7_UQGSk/edit?usp=sharing';
+
+const CACHE_TTL_MS = 30 * 60 * 1000; // 30 phút
+
+const TAB_IDS = {
+  fruits: 't.pi7m0ccgcwjb',
+  weaponNoBounty: 't.8ljxp9ydzfok',
+  weaponMaxBounty: 't.2djrpjhjzznc',
+  fightingStyles: 't.30adfmb1ijcs',
+  metaItems: 't.tbi84c7uia62',
+};
+
+export const STAT_CATEGORIES = [
+  { name: '🥊 Fighting Style', value: 'fighting_style' },
+  { name: '🍎 Fruit', value: 'fruit' },
+  { name: '⚔️ Weapon (M1 Cap)', value: 'weapon' },
+  { name: '🛡️ Meta Items', value: 'meta' },
+];
+
+let cache = {
+  fetchedAt: 0,
+  data: null,
+};
+
+function cleanText(str) {
+  return String(str || '')
+    .replace(/\u000b/g, '\n')
+    .replace(/[\u0010\u0011\u0012\u001c]/g, '')
+    .replace(/\r/g, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+function extractTabsFromHtml(html) {
+  const regex =
+    /\{"ty":"nm","nmr":\["ksm","(t\.[a-z0-9]+)"\],"nmc":\{"ty":"is","ibi":1,"s":"((?:[^"\\]|\\.)*)"\}/g;
+  const tabs = {};
+  let m;
+  while ((m = regex.exec(html)) !== null) {
+    const tabId = m[1];
+    try {
+      const text = JSON.parse(`"${m[2]}"`);
+      tabs[tabId] = (tabs[tabId] || '') + text;
+    } catch {
+      // ignore malformed chunk
+    }
+  }
+  return tabs;
+}
+
+function parseTables(raw) {
+  const tables = [];
+  let idx = 0;
+  while (true) {
+    const start = raw.indexOf('\u0010', idx);
+    if (start === -1) break;
+    let end = raw.indexOf('\u0011', start);
+    if (end === -1) end = raw.length;
+
+    const before = cleanText(raw.slice(idx, start));
+    const tableRaw = raw.slice(start + 1, end);
+    const rows = tableRaw
+      .split('\u0012')
+      .map((r) => r.trim())
+      .filter(Boolean)
+      .map((r) =>
+        r
+          .split('\u001c')
+          .slice(1)
+          .map((c) => cleanText(c)),
+      );
+
+    tables.push({ before, rows });
+    idx = end + 1;
+  }
+  return tables;
+}
+
+function parseFightingStyles(raw) {
+  if (!raw) return [];
+  const tables = parseTables(raw);
+  const items = [];
+  for (const t of tables) {
+    if (!t.rows.length) continue;
+    const lines = t.before
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const title = lines[0] || 'Unknown Style';
+    const note = lines.slice(1).join('\n');
+    const dataRows = t.rows.slice(1).filter((r) => r.some(Boolean));
+    if (!dataRows.length) continue;
+    items.push({
+      key: title.toLowerCase(),
+      name: title,
+      note,
+      abilities: dataRows.map((r) => ({
+        ability: r[0] || '-',
+        maxDamage: r[1] || '-',
+        baseCap: r[2] || '-',
+        maxBountyCap: r[3] || '-',
+      })),
+    });
+  }
+  return items;
+}
+
+function parseFruits(raw) {
+  if (!raw) return [];
+  const tables = parseTables(raw);
+  const items = [];
+  for (const t of tables) {
+    const dataRows = t.rows.slice(1).filter((r) => r[0]);
+    for (const r of dataRows) {
+      const name = r[0];
+      items.push({
+        key: name.toLowerCase(),
+        name,
+        damage: r[1] || '-',
+        noBountyCap: r[2] || '-',
+        maxBountyCap: r[3] || '-',
+      });
+    }
+  }
+  return items;
+}
+
+function parseWeaponM1(raw) {
+  if (!raw) return new Map();
+  const lines = cleanText(raw).split('\n');
+  const map = new Map();
+  let currentName = null;
+
+  const isCapLine = (line) =>
+    /^\d/.test(line) ||
+    /^(uncapped|n\/a|none|base|max)/i.test(line) ||
+    /buff/i.test(line);
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (!isCapLine(line)) {
+      currentName = line;
+      if (!map.has(currentName)) map.set(currentName, []);
+    } else if (currentName) {
+      map.get(currentName).push(line);
+    }
+  }
+  return map;
+}
+
+function parseWeapons(noBountyRaw, maxBountyRaw) {
+  const noBountyMap = parseWeaponM1(noBountyRaw);
+  const maxBountyMap = parseWeaponM1(maxBountyRaw);
+  const allNames = new Set([...noBountyMap.keys(), ...maxBountyMap.keys()]);
+  const items = [];
+  for (const name of allNames) {
+    items.push({
+      key: name.toLowerCase(),
+      name,
+      noBounty: noBountyMap.get(name) || [],
+      maxBounty: maxBountyMap.get(name) || [],
+    });
+  }
+  return items.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function parseMetaItems(raw) {
+  if (!raw) return [];
+  const tables = parseTables(raw);
+  const items = [];
+  for (const t of tables) {
+    if (!t.rows.length) continue;
+    const lines = t.before
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const title = lines[0] || 'Meta Build';
+    const note = lines.slice(1).join('\n');
+    const dataRows = t.rows.slice(1).filter((r) => r.some(Boolean));
+    if (!dataRows.length) continue;
+    items.push({
+      key: title.toLowerCase(),
+      name: title,
+      note,
+      slots: dataRows.map((r) => ({
+        slot: r[0] || '-',
+        recommended: r[1] || '-',
+        stats: r[2] || '-',
+      })),
+    });
+  }
+  return items;
+}
+
+export async function getStatData(forceRefresh = false) {
+  const now = Date.now();
+  if (!forceRefresh && cache.data && now - cache.fetchedAt < CACHE_TTL_MS) {
+    return cache.data;
+  }
+
+  const res = await fetch(STAT_DOC_URL, {
+    headers: {
+      'User-Agent': 'Mozilla/5.0 (compatible; DiscordBot/1.0)',
+    },
+  });
+  if (!res.ok) {
+    if (cache.data) return cache.data;
+    throw new Error(`Không thể tải Google Docs (HTTP ${res.status})`);
+  }
+
+  const html = await res.text();
+  const tabs = extractTabsFromHtml(html);
+
+  const data = {
+    fighting_style: parseFightingStyles(tabs[TAB_IDS.fightingStyles]),
+    fruit: parseFruits(tabs[TAB_IDS.fruits]),
+    weapon: parseWeapons(tabs[TAB_IDS.weaponNoBounty], tabs[TAB_IDS.weaponMaxBounty]),
+    meta: parseMetaItems(tabs[TAB_IDS.metaItems]),
+  };
+
+  cache = { fetchedAt: now, data };
+  return data;
+}
+
+function categoryLabel(category) {
+  return STAT_CATEGORIES.find((c) => c.value === category)?.name || category;
+}
+
+export async function buildCategoryPrompt(category, page = 0) {
+  const data = await getStatData();
+  const items = data[category] || [];
+  const pageSize = 25;
+  const totalPages = Math.max(1, Math.ceil(items.length / pageSize));
+  const safePage = Math.max(0, Math.min(page, totalPages - 1));
+  const slice = items.slice(safePage * pageSize, (safePage + 1) * pageSize);
+
+  const embed = new EmbedBuilder()
+    .setColor(0x5865f2)
+    .setTitle(`📊 Chọn ${categoryLabel(category)}`)
+    .setDescription(
+      items.length
+        ? `Chọn một mục trong danh sách bên dưới để xem chi tiết stat cap.\nTổng cộng: **${items.length}** mục${
+            totalPages > 1 ? ` (Trang **${safePage + 1}/${totalPages}**)` : ''
+          }.`
+        : 'Không tìm thấy dữ liệu trong mục này.',
+    )
+    .setFooter({ text: 'Nguồn: Google Docs GPO Stat Cap (tự động đồng bộ)' });
+
+  const components = [];
+  if (slice.length > 0) {
+    const select = new StringSelectMenuBuilder()
+      .setCustomId(`stat_select:${category}:${safePage}`)
+      .setPlaceholder(`Chọn ${categoryLabel(category)}...`)
+      .addOptions(
+        slice.map((item, idx) => ({
+          label: item.name.slice(0, 100),
+          value: String(safePage * pageSize + idx),
+        })),
+      );
+    components.push(new ActionRowBuilder().addComponents(select));
+  }
+
+  const navButtons = [];
+  if (totalPages > 1) {
+    navButtons.push(
+      new ButtonBuilder()
+        .setCustomId(`stat_page:${category}:${safePage - 1}`)
+        .setLabel('◀ Trước')
+        .setStyle(ButtonStyle.Secondary)
+        .setDisabled(safePage === 0),
+      new ButtonBuilder()
+        .setCustomId(`stat_page:${category}:${safePage + 1}`)
+        .setLabel('Sau ▶')
+        .setStyle(ButtonStyle.Secondary)
+        .setDisabled(safePage >= totalPages - 1),
+    );
+  }
+  navButtons.push(
+    new ButtonBuilder()
+      .setCustomId(`stat_refresh:${category}:${safePage}`)
+      .setLabel('🔄 Cập nhật mới nhất')
+      .setStyle(ButtonStyle.Primary),
+  );
+  components.push(new ActionRowBuilder().addComponents(navButtons));
+
+  return { embeds: [embed], components };
+}
+
+export function buildStatDetailEmbed(category, item) {
+  const embed = new EmbedBuilder()
+    .setColor(0x2ecc71)
+    .setTitle(`📊 ${item.name}`)
+    .setURL(STAT_DOC_URL)
+    .setFooter({ text: `${categoryLabel(category)} • Nguồn: Google Docs GPO Stat Cap` });
+
+  if (category === 'fighting_style') {
+    if (item.note) embed.setDescription(`*${item.note}*`);
+    for (const ab of item.abilities.slice(0, 25)) {
+      embed.addFields({
+        name: ab.ability.slice(0, 256),
+        value:
+          `**Max Damage:** ${ab.maxDamage}\n` +
+          `**Base Stat Cap:** ${ab.baseCap}\n` +
+          `**Max Bounty Stat Cap:** ${ab.maxBountyCap}`,
+        inline: false,
+      });
+    }
+  } else if (category === 'fruit') {
+    embed.addFields(
+      { name: '💥 Fruit Damage', value: item.damage.slice(0, 1024) || '-', inline: false },
+      { name: '📈 No Bounty Stat Caps', value: item.noBountyCap.slice(0, 1024) || '-', inline: true },
+      { name: '🏴‍☠️ Max Bounty Stat Cap & Notes', value: item.maxBountyCap.slice(0, 1024) || '-', inline: true },
+    );
+  } else if (category === 'weapon') {
+    embed.addFields(
+      {
+        name: '📈 No Bounty M1 Cap',
+        value: item.noBounty.length ? item.noBounty.join('\n').slice(0, 1024) : 'Không có dữ liệu',
+        inline: true,
+      },
+      {
+        name: '🏴‍☠️ Max Bounty M1 Cap',
+        value: item.maxBounty.length ? item.maxBounty.join('\n').slice(0, 1024) : 'Không có dữ liệu',
+        inline: true,
+      },
+    );
+  } else if (category === 'meta') {
+    if (item.note) embed.setDescription(`*${item.note}*`);
+    for (const s of item.slots.slice(0, 25)) {
+      embed.addFields({
+        name: `🛡️ ${s.slot}`.slice(0, 256),
+        value: `**Recommended:**\n${s.recommended}\n**Stats:**\n${s.stats}`.slice(0, 1024),
+        inline: false,
+      });
+    }
+  }
+
+  return embed;
+}
+
+export async function handleStatSelectMenu(interaction) {
+  if (!interaction.customId.startsWith('stat_select:')) return false;
+  const [, category, pageStr] = interaction.customId.split(':');
+  const index = Number(interaction.values[0]);
+
+  const data = await getStatData();
+  const items = data[category] || [];
+  const item = items[index];
+  if (!item) {
+    await interaction.reply({ content: '❌ Không tìm thấy mục này.', flags: MessageFlags.Ephemeral });
+    return true;
+  }
+
+  const detailEmbed = buildStatDetailEmbed(category, item);
+  const prompt = await buildCategoryPrompt(category, Number(pageStr) || 0);
+  await interaction.update({
+    embeds: [detailEmbed],
+    components: prompt.components,
+  });
+  return true;
+}
+
+export async function handleStatButton(interaction) {
+  if (!interaction.customId.startsWith('stat_')) return false;
+  const [action, category, pageStr] = interaction.customId.split(':');
+  const page = Number(pageStr) || 0;
+
+  if (action === 'stat_refresh') {
+    await getStatData(true);
+  }
+
+  const prompt = await buildCategoryPrompt(category, page);
+  await interaction.update(prompt);
+  return true;
+}
+
+export async function handleStatAutocomplete(interaction) {
+  const category = interaction.options.getString('category') || 'fighting_style';
+  const focused = (interaction.options.getFocused() || '').toLowerCase();
+  const data = await getStatData().catch(() => ({}));
+  const items = data[category] || [];
+  const filtered = items
+    .filter((it) => it.name.toLowerCase().includes(focused))
+    .slice(0, 25)
+    .map((it) => ({ name: it.name.slice(0, 100), value: it.name.slice(0, 100) }));
+  await interaction.respond(filtered);
+}

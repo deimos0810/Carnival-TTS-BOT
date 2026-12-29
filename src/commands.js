@@ -338,5 +338,29 @@ const val = new SlashCommandBuilder()
   .addSubcommand((s) => s.setName('status').setDescription('Xem tài khoản Riot đang liên kết'))
   .addSubcommand((s) => s.setName('forget').setDescription('Đăng xuất và xóa toàn bộ token Valorant đã lưu'));
 
-export const commandData = [tts, join, leave, skip, say, value, wfl, roblox, val].map((c) => c.toJSON());
+// --- GPO Stat Cap Command ---
+const stat = new SlashCommandBuilder()
+  .setName('stat')
+  .setDescription('Tra cứu Stat Cap GPO (Fighting Style, Fruit, Weapon, Meta Items) từ Google Docs')
+  .addStringOption((o) =>
+    o
+      .setName('category')
+      .setDescription('Chọn nhóm muốn xem stat cap')
+      .setRequired(true)
+      .addChoices(
+        { name: '🥊 Fighting Style', value: 'fighting_style' },
+        { name: '🍎 Fruit', value: 'fruit' },
+        { name: '⚔️ Weapon (M1 Cap)', value: 'weapon' },
+        { name: '🛡️ Meta Items', value: 'meta' },
+      ),
+  )
+  .addStringOption((o) =>
+    o
+      .setName('name')
+      .setDescription('Tên cụ thể (để trống để hiện bảng lựa chọn)')
+      .setRequired(false)
+      .setAutocomplete(true),
+  );
+
+export const commandData = [tts, join, leave, skip, say, value, wfl, roblox, val, stat].map((c) => c.toJSON());
 export { PermissionFlagsBits };

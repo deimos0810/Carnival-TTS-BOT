@@ -50,6 +50,14 @@ import {
   forgetValorantUser,
   getValorantStatus,
 } from './valorant.js';
+import {
+  getStatData,
+  buildCategoryPrompt,
+  buildStatDetailEmbed,
+  handleStatSelectMenu,
+  handleStatButton,
+  handleStatAutocomplete,
+} from './stats.js';
 
 if (!process.env.DISCORD_TOKEN) {
   console.error('Thiếu DISCORD_TOKEN trong biến môi trường!');
@@ -262,15 +270,42 @@ client.on(Events.VoiceStateUpdate, (oldState) => {
 // ---------------- Slash commands ----------------
 client.on(Events.InteractionCreate, async (i) => {
   try {
-    if (i.isAutocomplete()) return await handleAutocomplete(i);
-    if (i.isButton()) return await handleTradeButton(i);
-    if (i.isStringSelectMenu()) return await handleTradeSelectMenu(i);
+    if (i.isAutocomplete()) {
+      if (i.commandName === 'stat') return await handleStatAutocomplete(i);
+      return await handleAutocomplete(i);
+    }
+    if (i.isButton()) {
+      if (i.customId.startsWith('stat_')) return await handleStatButton(i);
+      return await handleTradeButton(i);
+    }
+    if (i.isStringSelectMenu()) {
+      if (i.customId.startsWith('stat_')) return await handleStatSelectMenu(i);
+      return await handleTradeSelectMenu(i);
+    }
     if (i.isModalSubmit()) return await handleTradeModalSubmit(i);
     if (!i.isChatInputCommand() || !i.inGuild()) return;
     const cfg = getGuild(i.guildId);
     const member = i.member;
 
     switch (i.commandName) {
+      case 'stat': {
+        const category = i.options.getString('category', true);
+        const name = i.options.getString('name');
+        await i.deferReply();
+        if (name) {
+          const data = await getStatData();
+          const items = data[category] || [];
+          const found = items.find((it) => it.name.toLowerCase() === name.toLowerCase())
+            || items.find((it) => it.name.toLowerCase().includes(name.toLowerCase()));
+          if (found) {
+            const embed = buildStatDetailEmbed(category, found);
+            const prompt = await buildCategoryPrompt(category, 0);
+            return i.editReply({ embeds: [embed], components: prompt.components });
+          }
+        }
+        const prompt = await buildCategoryPrompt(category, 0);
+        return i.editReply(prompt);
+      }
       case 'join': {
         const vc = member.voice.channel;
         if (!vc) return i.reply({ content: '❌ Bạn phải vào kênh voice trước.', flags: ephemeral });
