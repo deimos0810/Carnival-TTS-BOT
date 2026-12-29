@@ -316,19 +316,37 @@ export function buildStatDetailEmbed(category, item) {
     .setFooter({ text: `${categoryLabel(category)} • Nguồn: Google Docs GPO Stat Cap` });
 
   if (category === 'fighting_style') {
-    if (item.note) embed.setDescription(`> *${formatCell(item.note)}*`);
-    for (const ab of item.abilities.slice(0, 25)) {
-      const dmg = formatCell(ab.maxDamage);
-      const base = formatCell(ab.baseCap);
-      const maxB = formatCell(ab.maxBountyCap);
-      embed.addFields({
-        name: `▸ ${ab.ability}`.slice(0, 256),
-        value:
-          `💥 **Dmg:** \`${dmg}\`\n` +
-          `📈 **Base:** \`${base}\`\n` +
-          `🏴‍☠️ **Max Bounty:** \`${maxB}\``,
-        inline: true,
-      });
+    const shorten = (s) =>
+      formatCell(s)
+        .replace(/Fighting Style Mastery/gi, 'FS Mastery')
+        .replace(/Strength/gi, 'Str');
+
+    const notes = [];
+    if (item.note) notes.push(formatCell(item.note));
+
+    const rows = item.abilities.map((ab) => {
+      const name = formatCell(ab.ability);
+      const dmg = shorten(ab.maxDamage);
+      const base = shorten(ab.baseCap);
+      const maxB = shorten(ab.maxBountyCap);
+      return { name, dmg, base, maxB };
+    });
+
+    const wName = Math.min(24, Math.max(7, ...rows.map((r) => r.name.length)));
+    const wDmg = Math.min(12, Math.max(3, ...rows.map((r) => r.dmg.length)));
+    const wBase = Math.min(20, Math.max(8, ...rows.map((r) => r.base.length)));
+
+    const pad = (s, w) => (s.length > w ? `${s.slice(0, w - 1)}…` : s.padEnd(w));
+    const header = `${pad('Ability', wName)} | ${pad('Dmg', wDmg)} | ${pad('Base Cap', wBase)} | Max Bounty`;
+    const sep = `${'-'.repeat(wName)}-+-${'-'.repeat(wDmg)}-+-${'-'.repeat(wBase)}-+------------`;
+    const body = rows.map(
+      (r) => `${pad(r.name, wName)} | ${pad(r.dmg, wDmg)} | ${pad(r.base, wBase)} | ${r.maxB}`,
+    );
+
+    const table = ['```', header, sep, ...body, '```'].join('\n');
+    embed.setDescription(table.slice(0, 4096));
+    if (notes.length) {
+      embed.addFields({ name: '📝 Ghi chú', value: notes.join('\n').slice(0, 1024), inline: false });
     }
   } else if (category === 'fruit') {
     const fmtLines = (txt) =>
