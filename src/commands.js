@@ -350,7 +350,6 @@ const stat = new SlashCommandBuilder()
       .addChoices(
         { name: '🥊 Fighting Style', value: 'fighting_style' },
         { name: '🍎 Fruit', value: 'fruit' },
-        { name: '⚔️ Weapon (M1 Cap)', value: 'weapon' },
         { name: '🛡️ Meta Items', value: 'meta' },
       ),
   )
