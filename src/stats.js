@@ -157,8 +157,30 @@ function parseFruits(raw) {
   return items;
 }
 
-function parseWeapons(raw) {
+function parseNoBountyM1Map(raw) {
+  const map = new Map();
+  if (!raw) return map;
+  const lines = cleanText(raw).split('\n');
+  let currentName = null;
+  const isCapLine = (line) =>
+    /^\d/.test(line) || /^(uncapped|n\/a|none|base|max)/i.test(line) || /buff/i.test(line);
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (!isCapLine(line)) {
+      currentName = line.toLowerCase();
+      if (!map.has(currentName)) map.set(currentName, []);
+    } else if (currentName) {
+      map.get(currentName).push(line);
+    }
+  }
+  return map;
+}
+
+function parseWeapons(raw, noBountyRaw) {
   if (!raw) return [];
+  const noBountyMap = parseNoBountyM1Map(noBountyRaw);
   const items = [];
   const rows = raw
     .split('\u0012')
@@ -175,10 +197,16 @@ function parseWeapons(raw) {
     const name = r[0];
     if (!name || /^weapon name$/i.test(name)) continue;
     if (r.length < 2) continue;
+    const key = name.toLowerCase();
+    const caps =
+      noBountyMap.get(key) ||
+      noBountyMap.get(key.replace(/\(3ss\)/i, '(3ss sword)')) ||
+      [];
     items.push({
-      key: name.toLowerCase(),
+      key,
       name,
       m1Damage: r[1] || '-',
+      noBountyCaps: caps,
       skillDamage: r[2] || '-',
       capIndicator: r[3] || '-',
     });
@@ -236,7 +264,7 @@ export async function getStatData(forceRefresh = false) {
   const data = {
     fighting_style: parseFightingStyles(tabs[TAB_IDS.fightingStyles]),
     fruit: parseFruits(tabs[TAB_IDS.fruits]),
-    weapon: parseWeapons(tabs._default),
+    weapon: parseWeapons(tabs._default, tabs[TAB_IDS.weaponNoBounty]),
     meta: parseMetaItems(tabs[TAB_IDS.metaItems]),
   };
 
@@ -429,8 +457,13 @@ export function buildStatDetailEmbed(category, item) {
         .join('\n')
         .slice(0, 1024) || '-';
 
+    const baseCap = item.noBountyCaps?.find((c) => /^\d/.test(c));
+    const m1Text = baseCap ? `${baseCap} - ${formatCell(item.m1Damage)}` : formatCell(item.m1Damage);
+    const buffLines = (item.noBountyCaps || []).filter((c) => c !== baseCap).map((c) => `• ${c}`);
+    const m1Value = [`\`${m1Text}\``, ...buffLines].join('\n').slice(0, 1024);
+
     embed.addFields(
-      { name: '💥 M1 Damage', value: `\`${formatCell(item.m1Damage)}\``, inline: false },
+      { name: '💥 M1 Damage', value: m1Value, inline: false },
       { name: '⚔️ Skill Name & Damage', value: fmt(item.skillDamage), inline: false },
       { name: '📊 Cap Indicator', value: fmt(item.capIndicator), inline: false },
     );
