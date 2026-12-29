@@ -42,17 +42,28 @@ function cleanText(str) {
 }
 
 function extractTabsFromHtml(html) {
-  const regex =
-    /\{"ty":"nm","nmr":\["ksm","(t\.[a-z0-9]+)"\],"nmc":\{"ty":"is","ibi":\d+,"s":"((?:[^"\\]|\\.)*)"\}/g;
+  const chunkRegex = /DOCS_modelChunk\s*=\s*(\{[\s\S]*?\});\s*(?:DOCS_|<\/script>)/g;
   const tabs = {};
   let m;
-  while ((m = regex.exec(html)) !== null) {
-    const tabId = m[1];
+  while ((m = chunkRegex.exec(html)) !== null) {
     try {
-      const text = JSON.parse(`"${m[2]}"`);
-      tabs[tabId] = (tabs[tabId] || '') + text;
+      const chunk = JSON.parse(m[1]);
+      for (const part of chunk.parts || []) {
+        for (const cmd of part.commands || []) {
+          if (
+            cmd.ty === 'nm' &&
+            Array.isArray(cmd.nmr) &&
+            cmd.nmr[0] === 'ksm' &&
+            cmd.nmc?.ty === 'is' &&
+            typeof cmd.nmc.s === 'string'
+          ) {
+            const tabId = cmd.nmr[1];
+            tabs[tabId] = (tabs[tabId] || '') + cmd.nmc.s;
+          }
+        }
+      }
     } catch {
-      // ignore malformed chunk
+      // ignore non-JSON chunk
     }
   }
   return tabs;
@@ -117,20 +128,29 @@ function parseFightingStyles(raw) {
 
 function parseFruits(raw) {
   if (!raw) return [];
-  const tables = parseTables(raw);
   const items = [];
-  for (const t of tables) {
-    const dataRows = t.rows.slice(1).filter((r) => r[0]);
-    for (const r of dataRows) {
-      const name = r[0];
-      items.push({
-        key: name.toLowerCase(),
-        name,
-        damage: r[1] || '-',
-        noBountyCap: r[2] || '-',
-        maxBountyCap: r[3] || '-',
-      });
-    }
+  const rows = raw
+    .split('\u0012')
+    .map((r) => r.trim())
+    .filter(Boolean)
+    .map((r) =>
+      r
+        .split('\u001c')
+        .slice(1)
+        .map((c) => cleanText(c)),
+    );
+
+  for (const r of rows) {
+    const name = r[0];
+    if (!name || /^fruits$/i.test(name)) continue;
+    if (r.length < 2) continue;
+    items.push({
+      key: name.toLowerCase(),
+      name,
+      damage: r[1] || '-',
+      noBountyCap: r[2] || '-',
+      maxBountyCap: r[3] || '-',
+    });
   }
   return items;
 }
