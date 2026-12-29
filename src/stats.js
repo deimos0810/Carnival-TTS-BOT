@@ -297,6 +297,13 @@ export async function buildCategoryPrompt(category, page = 0) {
   return { embeds: [embed], components };
 }
 
+function formatCell(str) {
+  return String(str || '-')
+    .replace(/\n{2,}/g, ' — ')
+    .replace(/\n/g, ' ')
+    .trim() || '-';
+}
+
 export function buildStatDetailEmbed(category, item) {
   const embed = new EmbedBuilder()
     .setColor(0x2ecc71)
@@ -305,42 +312,50 @@ export function buildStatDetailEmbed(category, item) {
     .setFooter({ text: `${categoryLabel(category)} • Nguồn: Google Docs GPO Stat Cap` });
 
   if (category === 'fighting_style') {
-    if (item.note) embed.setDescription(`*${item.note}*`);
+    if (item.note) embed.setDescription(`> *${formatCell(item.note)}*`);
     for (const ab of item.abilities.slice(0, 25)) {
+      const dmg = formatCell(ab.maxDamage);
+      const base = formatCell(ab.baseCap);
+      const maxB = formatCell(ab.maxBountyCap);
       embed.addFields({
-        name: ab.ability.slice(0, 256),
+        name: `▸ ${ab.ability}`.slice(0, 256),
         value:
-          `**Max Damage:** ${ab.maxDamage}\n` +
-          `**Base Stat Cap:** ${ab.baseCap}\n` +
-          `**Max Bounty Stat Cap:** ${ab.maxBountyCap}`,
-        inline: false,
+          `💥 **Dmg:** \`${dmg}\`\n` +
+          `📈 **Base:** \`${base}\`\n` +
+          `🏴‍☠️ **Max Bounty:** \`${maxB}\``,
+        inline: true,
       });
     }
   } else if (category === 'fruit') {
+    const fmtLines = (txt) =>
+      String(txt || '-')
+        .split('\n')
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .map((l) => `• ${l}`)
+        .join('\n')
+        .slice(0, 1024) || '-';
+
     embed.addFields(
-      { name: '💥 Fruit Damage', value: item.damage.slice(0, 1024) || '-', inline: false },
-      { name: '📈 No Bounty Stat Caps', value: item.noBountyCap.slice(0, 1024) || '-', inline: true },
-      { name: '🏴‍☠️ Max Bounty Stat Cap & Notes', value: item.maxBountyCap.slice(0, 1024) || '-', inline: true },
+      { name: '💥 Fruit Damage', value: fmtLines(item.damage), inline: false },
+      { name: '📈 No Bounty Stat Caps', value: fmtLines(item.noBountyCap), inline: true },
+      { name: '🏴‍☠️ Max Bounty Stat Cap & Notes', value: fmtLines(item.maxBountyCap), inline: true },
     );
   } else if (category === 'weapon') {
+    const fmtCap = (arr) =>
+      arr.length
+        ? arr.map((l) => `• \`${l}\``).join('\n').slice(0, 1024)
+        : '_Không có dữ liệu_';
     embed.addFields(
-      {
-        name: '📈 No Bounty M1 Cap',
-        value: item.noBounty.length ? item.noBounty.join('\n').slice(0, 1024) : 'Không có dữ liệu',
-        inline: true,
-      },
-      {
-        name: '🏴‍☠️ Max Bounty M1 Cap',
-        value: item.maxBounty.length ? item.maxBounty.join('\n').slice(0, 1024) : 'Không có dữ liệu',
-        inline: true,
-      },
+      { name: '📈 No Bounty M1 Cap', value: fmtCap(item.noBounty), inline: true },
+      { name: '🏴‍☠️ Max Bounty M1 Cap', value: fmtCap(item.maxBounty), inline: true },
     );
   } else if (category === 'meta') {
-    if (item.note) embed.setDescription(`*${item.note}*`);
+    if (item.note) embed.setDescription(`> *${formatCell(item.note)}*`);
     for (const s of item.slots.slice(0, 25)) {
       embed.addFields({
         name: `🛡️ ${s.slot}`.slice(0, 256),
-        value: `**Recommended:**\n${s.recommended}\n**Stats:**\n${s.stats}`.slice(0, 1024),
+        value: `**Recommended:**\n${s.recommended}\n\n**Stats:**\n${s.stats}`.slice(0, 1024),
         inline: false,
       });
     }
