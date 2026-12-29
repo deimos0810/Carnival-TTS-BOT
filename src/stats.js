@@ -365,20 +365,69 @@ export function buildStatDetailEmbed(category, item) {
       embed.addFields({ name: '📝 Ghi chú', value: notes.join('\n').slice(0, 1024), inline: false });
     }
   } else if (category === 'fruit') {
-    const fmtLines = (txt) =>
-      String(txt || '-')
+    const mergeBrokenLines = (txt) => {
+      const rawLines = String(txt || '-')
         .split('\n')
         .map((l) => l.trim())
-        .filter(Boolean)
-        .map((l) => `• ${l}`)
-        .join('\n')
-        .slice(0, 1024) || '-';
+        .filter(Boolean);
+      const merged = [];
+      for (const l of rawLines) {
+        const isContinuation =
+          merged.length > 0 &&
+          (/^[\(\+\d]/.test(l) ||
+            /^(uncapped|without bounty|soft cap)/i.test(l) ||
+            /^[a-z]/.test(l));
+        if (isContinuation) {
+          merged[merged.length - 1] += ` ${l}`;
+        } else {
+          merged.push(l);
+        }
+      }
+      return merged;
+    };
+
+    const highlightNums = (line) =>
+      line.replace(/(\b\d+(?:\s*\+\s*\d+)?(?:\s*\([^)]+\))?|\bUncapped\b)/gi, '`$1`');
+
+    const dmgLines = mergeBrokenLines(item.damage).map((l) => `• ${highlightNums(l)}`);
+    const noBountyLines = mergeBrokenLines(item.noBountyCap).map((l) => `• ${highlightNums(l)}`);
+
+    const maxRaw = mergeBrokenLines(item.maxBountyCap);
+    const maxCaps = [];
+    const notes = [];
+    for (const l of maxRaw) {
+      if (/^max bounty caps?:?$/i.test(l)) continue;
+      if (l.length > 75 || /\b(since|because|tested|require|note|amazing|stack)/i.test(l)) {
+        notes.push(l);
+      } else {
+        maxCaps.push(`• ${highlightNums(l)}`);
+      }
+    }
 
     embed.addFields(
-      { name: '💥 Fruit Damage', value: fmtLines(item.damage), inline: false },
-      { name: '📈 No Bounty Stat Caps', value: fmtLines(item.noBountyCap), inline: true },
-      { name: '🏴‍☠️ Max Bounty Stat Cap & Notes', value: fmtLines(item.maxBountyCap), inline: true },
+      {
+        name: '💥 Fruit Damage',
+        value: dmgLines.join('\n').slice(0, 1024) || '-',
+        inline: false,
+      },
+      {
+        name: '📈 No Bounty Stat Caps',
+        value: noBountyLines.join('\n').slice(0, 1024) || '-',
+        inline: false,
+      },
+      {
+        name: '🏴‍☠️ Max Bounty Stat Caps',
+        value: maxCaps.join('\n').slice(0, 1024) || '_Như trên / Không có_',
+        inline: false,
+      },
     );
+    if (notes.length) {
+      embed.addFields({
+        name: '📝 Ghi chú',
+        value: notes.map((n) => `> ${n}`).join('\n').slice(0, 1024),
+        inline: false,
+      });
+    }
   } else if (category === 'weapon') {
     const fmtCap = (arr) =>
       arr.length
